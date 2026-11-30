@@ -35,6 +35,9 @@ class ItemsRelationManager extends RelationManager
     /** Cache por request: o cache de pivots vive enquanto a tabela é montada. */
     private ?ProductIdentityResolver $productIdentity = null;
 
+    /** @var array<int, int>|null id do item => número no embarque; memo por request */
+    private ?array $itemNumbers = null;
+
     protected static ?string $title = 'Shipment Items';
 
     protected static BackedEnum|string|null $icon = 'heroicon-o-cube';
@@ -276,6 +279,27 @@ class ItemsRelationManager extends RelationManager
         ]);
     }
 
+    /**
+     * Número do item no embarque: a posição pela ordem das linhas
+     * (sort_order), a mesma numeração que sai no Commercial Invoice.
+     *
+     * É do item, não da linha na tela: ordenar por outra coluna, buscar ou
+     * mudar de página não renumera — "item 12" é sempre o mesmo produto.
+     * Arrastar para reordenar muda o número, porque muda a ordem no documento.
+     */
+    private function itemNumber(\Illuminate\Database\Eloquent\Model $record): ?int
+    {
+        $this->itemNumbers ??= $this->getOwnerRecord()->items()
+            ->reorder('sort_order')
+            ->orderBy('id')
+            ->pluck('id')
+            ->flip()
+            ->map(fn (int $position) => $position + 1)
+            ->all();
+
+        return $this->itemNumbers[$record->getKey()] ?? null;
+    }
+
     private function productIdentity(): ProductIdentityResolver
     {
         return $this->productIdentity ??= ProductIdentityResolver::forClient(
@@ -298,6 +322,11 @@ class ItemsRelationManager extends RelationManager
                 ]);
             })
             ->columns([
+                TextColumn::make('item_number')
+                    ->label('#')
+                    ->state(fn ($record) => $this->itemNumber($record))
+                    ->alignCenter()
+                    ->color('gray'),
                 TextColumn::make('proformaInvoiceItem.proformaInvoice.reference')
                     ->label(__('forms.labels.pi_ref'))
                     ->sortable()
