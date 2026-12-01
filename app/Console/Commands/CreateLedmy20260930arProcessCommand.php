@@ -6,11 +6,13 @@ use App\Domain\Financial\Actions\GeneratePaymentScheduleAction;
 use App\Domain\Financial\Actions\OverridePaymentBlocksAction;
 use App\Domain\Financial\Enums\AdditionalCostType;
 use App\Domain\Financial\Enums\BillableTo;
-use App\Domain\Financial\Models\AdditionalCost;
 use App\Domain\Financial\Models\PaymentScheduleItem;
 use App\Domain\Financial\Support\AdditionalCostScheduleSync;
 use App\Domain\Infrastructure\Actions\TransitionStatusAction;
 use App\Domain\Infrastructure\Support\Money;
+use App\Domain\Inquiries\Enums\InquirySource;
+use App\Domain\Inquiries\Enums\InquiryStatus;
+use App\Domain\Inquiries\Models\Inquiry;
 use App\Domain\ProformaInvoices\Actions\SyncClientProductPricesAction;
 use App\Domain\ProformaInvoices\Enums\ProformaInvoiceStatus;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
@@ -24,29 +26,36 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 /**
- * One-off: fecha o processo da invoice Ledmy PI# 20260930AR (PO#LEDMY007 da
- * Argia) — amostras de fita LED, 1.000 m × USD 1,45, revendidas a +3%
- * (USD 1,4935/m) com bank fee de USD 18 cobrado da Argia.
+ * One-off: abre um processo NOVO para a invoice Ledmy PI# 20260930AR
+ * (PO#LEDMY007 da Argia) — amostras de fita LED, 1.000 m × USD 1,45,
+ * revendidas a +3% (USD 1,4935/m) com bank fee de USD 18 cobrado da Argia.
  *
- * A PI-2026-00110 já existe (item com preço/custo certos, bank fee de USD 16);
- * o comando completa o resto pelo mesmo caminho da tela: incoterm/condição/ref.
- * do cliente, bank fee → 18, confirmação, cronograma (regenerate), PO da
- * Ledmy com override do bloqueio de pagamento antecipado, cronograma da PO e
- * envio da PO. Idempotente: cada passo já feito é pulado.
+ * Cria Inquiry → PI (confirmada) → PO da Ledmy (enviada) pelo mesmo caminho
+ * da tela: transições via TransitionStatusAction, cronograma via regenerate,
+ * override do bloqueio do depósito registrado com motivo. A PI-2026-00110
+ * antiga (mesmo item, bank fee 16) não é tocada.
  *
- * Padrão é dry-run: roda tudo numa transação e desfaz no fim.
+ * Idempotente: a PI nova é localizada pela ref. do cliente LEDMY007 na Argia;
+ * se já existe, os passos feitos são pulados. Padrão é dry-run: roda tudo numa
+ * transação e desfaz no fim.
  */
-class CompleteLedmy20260930arCommand extends Command
+class CreateLedmy20260930arProcessCommand extends Command
 {
-    private const PI_REFERENCE = 'PI-2026-00110';
-
     private const CLIENT_COMPANY_ID = 9;          // ARGIA PRODUTOS DE LED
+
+    private const CLIENT_CONTACT_ID = 14;         // Daniel (Attn na invoice)
 
     private const SUPPLIER_COMPANY_ID = 131;      // SHENZHEN LEDMY CO., LTD
 
     private const PRODUCT_ID = 1874;
 
+    private const PRODUCT_CODE = 'FE12M-P5-G2 COBG 24V480S W10RL05';
+
+    private const DESCRIPTION = 'Flexible LED Strip/12W/Green/IP65/Gen2/Essential COB/24V/480LED/White PCB 10mm/5m';
+
     private const QUANTITY = 1000;
+
+    private const UNIT = 'meters';
 
     private const UNIT_COST = 14_500;             // USD 1,45 (invoice Ledmy)
 
@@ -62,13 +71,15 @@ class CompleteLedmy20260930arCommand extends Command
 
     private const SUPPLIER_INVOICE_DATE = '2026-09-30';
 
+    private const NOTE = 'Amostras para teste — Ledmy PI# 20260930AR / PO#LEDMY007';
+
     private const OVERRIDE_REASON = 'Amostras Ledmy PI# 20260930AR (PO#LEDMY007): PO gerada antes do depósito da Argia, autorizado por Gui.';
 
-    protected $signature = 'proforma-invoices:complete-ledmy-20260930ar
-        {--user=guilherme@impex.ltd : E-mail do usuário que assina as transições e o override}
+    protected $signature = 'proforma-invoices:create-ledmy-20260930ar
+        {--user=guilherme@impex.ltd : E-mail do usuário que cria os documentos e assina o override}
         {--apply : Persiste as mudanças (senão, dry-run)}';
 
-    protected $description = 'Completa a PI-2026-00110 (Argia ← Ledmy 20260930AR): bank fee 18, confirmação, cronograma e PO da Ledmy';
+    protected $description = 'Abre processo novo Argia ← Ledmy 20260930AR: Inquiry, PI +3% com bank fee 18 (confirmada) e PO da Ledmy';
 
     public function handle(): int
     {
@@ -84,30 +95,12 @@ class CompleteLedmy20260930arCommand extends Command
 
         Auth::login($user);
 
-        $pi = ProformaInvoice::query()->where('reference', self::PI_REFERENCE)->first();
-
-        if (! $pi) {
-            $this->error(self::PI_REFERENCE.' não encontrada.');
-
-            return self::FAILURE;
-        }
-
-        if (($problems = $this->validatePi($pi)) !== []) {
-            $this->error(self::PI_REFERENCE.' não bate com a invoice da Ledmy — nada foi alterado:');
-            foreach ($problems as $problem) {
-                $this->line("  • {$problem}");
-            }
-
-            return self::FAILURE;
-        }
-
-        $this->info(($apply ? '' : '[DRY RUN] ').self::PI_REFERENCE." (id {$pi->id}) — status atual: {$pi->status->value}");
+        $this->info(($apply ? '' : '[DRY RUN] ').'Processo Argia ← Ledmy 20260930AR (ref. cliente '.self::CLIENT_REFERENCE.')');
 
         DB::beginTransaction();
 
         try {
-            $this->completeHeader($pi);
-            $this->syncBankFee($pi);
+            $pi = $this->findOrCreateProcess($user);
             $this->confirmPi($pi);
             $this->regenerateSchedule($pi, 'PI');
             $po = $this->generatePurchaseOrder($pi);
@@ -134,117 +127,102 @@ class CompleteLedmy20260930arCommand extends Command
         return self::SUCCESS;
     }
 
-    /** @return list<string> */
-    private function validatePi(ProformaInvoice $pi): array
+    private function findOrCreateProcess(User $user): ProformaInvoice
     {
-        $problems = [];
-
-        if ($pi->company_id !== self::CLIENT_COMPANY_ID) {
-            $problems[] = "cliente é {$pi->company_id}, esperado ".self::CLIENT_COMPANY_ID;
-        }
-
-        if ($pi->currency_code !== 'USD') {
-            $problems[] = "moeda {$pi->currency_code}, esperado USD";
-        }
-
-        if (! in_array($pi->status, [ProformaInvoiceStatus::SENT, ProformaInvoiceStatus::CONFIRMED], true)) {
-            $problems[] = "status {$pi->status->value}, esperado sent ou confirmed";
-        }
-
-        $items = $pi->items()->get();
-
-        if ($items->count() !== 1) {
-            $problems[] = "{$items->count()} itens, esperado 1";
-
-            return $problems;
-        }
-
-        $item = $items->first();
-        $checks = [
-            'product_id' => self::PRODUCT_ID,
-            'quantity' => self::QUANTITY,
-            'unit_cost' => self::UNIT_COST,
-            'unit_price' => self::UNIT_PRICE,
-            'supplier_company_id' => self::SUPPLIER_COMPANY_ID,
-        ];
-
-        foreach ($checks as $field => $expected) {
-            if ((int) $item->{$field} !== $expected) {
-                $problems[] = "item.{$field} = {$item->{$field}}, esperado {$expected}";
-            }
-        }
-
-        $otherPo = PurchaseOrder::query()
-            ->where('proforma_invoice_id', $pi->id)
-            ->where('supplier_company_id', '!=', self::SUPPLIER_COMPANY_ID)
-            ->exists();
-
-        if ($otherPo) {
-            $problems[] = 'já existe PO de outro fornecedor nesta PI';
-        }
-
-        return $problems;
-    }
-
-    private function completeHeader(ProformaInvoice $pi): void
-    {
-        $pi->fill([
-            'incoterm' => Incoterm::FOB,
-            'payment_term_id' => self::PAYMENT_TERM_ID,
-            'client_reference' => self::CLIENT_REFERENCE,
-        ]);
-
-        $dirty = array_keys($pi->getDirty());
-        $pi->save();
-
-        $this->line('• PI cabeçalho: '.($dirty === [] ? 'já completo' : 'atualizado ('.implode(', ', $dirty).')'));
-    }
-
-    private function syncBankFee(ProformaInvoice $pi): void
-    {
-        $fees = AdditionalCost::query()
-            ->where('costable_type', ProformaInvoice::class)
-            ->where('costable_id', $pi->id)
-            ->where('cost_type', AdditionalCostType::BANK_FEE->value)
+        $existing = ProformaInvoice::query()
+            ->where('company_id', self::CLIENT_COMPANY_ID)
+            ->where('client_reference', self::CLIENT_REFERENCE)
             ->get();
 
-        if ($fees->count() > 1) {
-            throw new \RuntimeException("{$fees->count()} bank fees na PI; esperado no máximo 1.");
+        if ($existing->count() > 1) {
+            throw new \RuntimeException('Mais de uma PI da Argia com ref. '.self::CLIENT_REFERENCE.': '.$existing->pluck('reference')->implode(', '));
         }
 
-        $fee = $fees->first();
+        if ($pi = $existing->first()) {
+            $this->line("• Processo já existe: {$pi->inquiry?->reference} / {$pi->reference} ({$pi->status->value})");
 
-        if ($fee && $fee->amount === self::BANK_FEE && $fee->amount_in_document_currency === self::BANK_FEE) {
-            $this->line('• Bank fee: já está em USD 18,00');
-
-            return;
+            return $pi;
         }
 
-        if ($fee) {
-            $before = Money::format($fee->amount);
-            $fee->update([
-                'amount' => self::BANK_FEE,
-                'currency_code' => 'USD',
-                'amount_in_document_currency' => self::BANK_FEE,
-                'billable_to' => BillableTo::CLIENT,
-            ]);
-            $this->line("• Bank fee: USD {$before} → 18,00");
-        } else {
-            $fee = $pi->additionalCosts()->create([
-                'cost_type' => AdditionalCostType::BANK_FEE,
-                'description' => 'Transfer fee',
-                'amount' => self::BANK_FEE,
-                'currency_code' => 'USD',
-                'amount_in_document_currency' => self::BANK_FEE,
-                'billable_to' => BillableTo::CLIENT,
-                'cost_date' => now()->toDateString(),
-                'status' => 'pending',
-                'created_by' => Auth::id(),
-            ]);
-            $this->line('• Bank fee: criado USD 18,00');
-        }
+        $inquiry = Inquiry::create([
+            'description' => 'Flexible LED Strip Ledmy — amostras PO#LEDMY007',
+            'company_id' => self::CLIENT_COMPANY_ID,
+            'contact_id' => self::CLIENT_CONTACT_ID,
+            'status' => InquiryStatus::RECEIVED,
+            'source' => InquirySource::EMAIL,
+            'currency_code' => 'USD',
+            'received_at' => self::SUPPLIER_INVOICE_DATE,
+            'notes' => self::NOTE,
+            'created_by' => $user->id,
+            'responsible_user_id' => $user->id,
+        ]);
+
+        $inquiry->items()->create([
+            'product_id' => self::PRODUCT_ID,
+            'description' => self::PRODUCT_CODE,
+            'quantity' => self::QUANTITY,
+            'unit' => self::UNIT,
+            'target_price' => self::UNIT_COST,
+            'specifications' => self::DESCRIPTION,
+            'sort_order' => 0,
+        ]);
+
+        $transition = app(TransitionStatusAction::class);
+        $transition->execute($inquiry, InquiryStatus::QUOTING);
+        $transition->execute($inquiry, InquiryStatus::QUOTED, 'Cotado pela invoice Ledmy 20260930AR');
+
+        $this->line("• Inquiry: criada {$inquiry->reference} (received → quoting → quoted)");
+
+        $pi = ProformaInvoice::create([
+            'inquiry_id' => $inquiry->id,
+            'company_id' => self::CLIENT_COMPANY_ID,
+            'contact_id' => self::CLIENT_CONTACT_ID,
+            'client_reference' => self::CLIENT_REFERENCE,
+            'payment_term_id' => self::PAYMENT_TERM_ID,
+            'status' => ProformaInvoiceStatus::DRAFT,
+            'currency_code' => 'USD',
+            'incoterm' => Incoterm::FOB,
+            'issue_date' => now()->toDateString(),
+            'validity_days' => 30,
+            'notes' => self::NOTE,
+            'created_by' => $user->id,
+            'responsible_user_id' => $user->id,
+        ]);
+
+        $pi->items()->create([
+            'product_id' => self::PRODUCT_ID,
+            'supplier_company_id' => self::SUPPLIER_COMPANY_ID,
+            'description' => self::DESCRIPTION,
+            'specifications' => self::DESCRIPTION,
+            'quantity' => self::QUANTITY,
+            'unit' => self::UNIT,
+            'unit_price' => self::UNIT_PRICE,
+            'unit_cost' => self::UNIT_COST,
+            'cost_currency_code' => 'USD',
+            'cost_exchange_rate' => 1,
+            'sort_order' => 1,
+        ]);
+
+        $fee = $pi->additionalCosts()->create([
+            'cost_type' => AdditionalCostType::BANK_FEE,
+            'description' => 'Transfer fee',
+            'amount' => self::BANK_FEE,
+            'currency_code' => 'USD',
+            'amount_in_document_currency' => self::BANK_FEE,
+            'billable_to' => BillableTo::CLIENT,
+            'cost_date' => now()->toDateString(),
+            'status' => 'pending',
+            'created_by' => $user->id,
+        ]);
 
         AdditionalCostScheduleSync::syncPrimaryLeg($fee->fresh(), $pi);
+
+        $this->line("• PI: criada {$pi->reference} (1.000 m × USD 1,4935 + bank fee USD 18,00)");
+
+        $transition->execute($pi, ProformaInvoiceStatus::SENT);
+        $this->line('• PI: draft → sent');
+
+        return $pi->fresh();
     }
 
     private function confirmPi(ProformaInvoice $pi): void
@@ -262,7 +240,7 @@ class CompleteLedmy20260930arCommand extends Command
             sideEffects: fn ($pi) => app(SyncClientProductPricesAction::class)->execute($pi),
         );
 
-        $this->line('• PI: sent → confirmed');
+        $this->line('• PI: sent → confirmed (inquiry → won)');
     }
 
     private function regenerateSchedule(ProformaInvoice|PurchaseOrder $document, string $label): void
@@ -298,8 +276,8 @@ class CompleteLedmy20260930arCommand extends Command
             throw new \RuntimeException('Ainda há parcelas bloqueando a PO: '.collect($remaining)->pluck('label')->implode(', '));
         }
 
-        $result = (new GeneratePurchaseOrdersAction)->execute($pi);
-        $po = $result->firstWhere('supplier_company_id', self::SUPPLIER_COMPANY_ID);
+        $po = (new GeneratePurchaseOrdersAction)->execute($pi)
+            ->firstWhere('supplier_company_id', self::SUPPLIER_COMPANY_ID);
 
         if (! $po) {
             throw new \RuntimeException('GeneratePurchaseOrdersAction não criou a PO da Ledmy.');
@@ -347,6 +325,7 @@ class CompleteLedmy20260930arCommand extends Command
     private function report(ProformaInvoice $pi, PurchaseOrder $po): void
     {
         $this->newLine();
+        $this->info("{$pi->inquiry?->reference} — {$pi->inquiry?->status->value}");
         $this->info("{$pi->reference} — {$pi->status->value} — client ref {$pi->client_reference} — {$pi->incoterm?->value} — total USD ".Money::format($pi->total));
         $this->table(['Parcela PI', 'Valor', 'Status', 'Override'], $this->scheduleRows($pi));
 
