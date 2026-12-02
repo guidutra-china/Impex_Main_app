@@ -1,0 +1,47 @@
+{
+    "source": "REV 2 PEER (12.2).xls (compra, RMB) + REV 2 (To Fabio) PEER quotation (12.2).xls (venda, USD EXW)",
+    "client_company_id": 3,
+    "client_contact_id": 6,
+    "client_reference": "PEER bearings REV 2 (12.2)",
+    "currency_code": "USD",
+    "cost_currency_code": "CNY",
+    "fx_rate_cny_per_usd": 6.5,
+    "embedded_commission": 0.05,
+    "incoterm": "EXW",
+    "payment_term_id": 2,
+    "category_id": 119,
+    "brand": "PEER",
+    "supplier": {
+        "name": "Jiasheng Riji International Co., Ltd",
+        "notes": "PEER Bearing",
+        "phone": "13717843445",
+        "address_street": "Harding Area",
+        "address_city": "Beijing",
+        "address_country": "CN",
+        "preferred_language": "en",
+        "contact": {
+            "name": "Zhao Hui Lai",
+            "phone": "13683630455"
+        }
+    },
+    "lines": [
+        {"model": "F600246", "client_code": "F600246-PEER", "supplier_code": "F600246-PEER", "qty": 100, "cost_rmb": 39, "sale_usd_sheet": 6.3, "note": "Do you accept substitute no brand, same function USD 4.85? If not, MOQ is 500 pcs, lead time 3-4 months", "supplier_note": "数量少是否可用替代品 现货的"},
+        {"model": "W208HPPB16", "name_suffix": "(inner hexagon)", "client_code": "W208-PEER", "client_name": "W208-PEER (inner hexago) / W208HPPB16-PEER", "supplier_code": "W208HPPB16", "qty": 20, "cost_rmb": 67, "sale_usd_sheet": 10.823076923076924, "note": null, "supplier_note": "PEER 现货"},
+        {"model": "G1200", "client_code": "G1200-PEER", "supplier_code": "G1200-PEER", "qty": 5, "cost_rmb": 169, "sale_usd_sheet": 27.3, "note": null, "supplier_note": "PEER 现货"},
+        {"model": "F113284", "client_code": "F113284-PEER", "supplier_code": "F113284-PEER", "qty": 20, "cost_rmb": 52, "sale_usd_sheet": 8.4, "note": null, "supplier_note": "PEER 现货"},
+        {"model": "6017-2RS", "client_code": "6017-2RS-NSK", "client_name": "6017-2RS-NSK / 6017B-2RSTFPC4F7", "supplier_code": "6017B-2RSTFPC4F7", "qty": 50, "cost_rmb": 114, "sale_usd_sheet": 18.415384615384617, "note": "Is the outer ring spherical or flat/cylindrical?", "supplier_note": "6017B-2RSTFPC4F7 外球面 外平面核实"},
+        {"model": "205HRRB", "client_code": "205HRRB-PEER", "supplier_code": "205HRRB-PEER", "qty": 50, "cost_rmb": 23, "sale_usd_sheet": 3.7153846153846155, "note": null, "supplier_note": "免维护"},
+        {"model": "BB206RYF50", "client_code": "BB206RYF50 PEER", "supplier_code": "BB206RYF50 PEER", "qty": 80, "cost_rmb": 33, "sale_usd_sheet": 5.33, "note": "No stock, lead time around 3-4 months, MOQ is 300-500 pcs", "supplier_note": "数量少是否可用豪狮订制款的 现货 图片核实"},
+        {"model": "GRA106", "client_code": "GRA106-PEER", "supplier_code": "GRA106-PEER", "qty": 50, "cost_rmb": 62, "sale_usd_sheet": 10.015384615384615, "note": "Is the outer ring spherical or flat/cylindrical?", "supplier_note": "核实外圈 外平面与外球面 2种"},
+        {"model": "HC211", "client_code": "HC211-PEER", "supplier_code": "HC211-PEER", "qty": 20, "cost_rmb": 122, "sale_usd_sheet": 19.70769230769231, "note": "Outer ring with oil hole", "supplier_note": "外圈带油孔"},
+        {"model": "62309-2RS", "client_code": "62309-2RS-PEER", "supplier_code": "62309-2RS-PEER", "qty": 10, "cost_rmb": 91, "sale_usd_sheet": 14.700000000000001, "note": "Sealed for life", "supplier_note": "免维护"},
+        {"model": "203KRR2", "client_code": "203KRR2-PEER", "supplier_code": "203KRR2-PEER", "qty": 50, "cost_rmb": 18, "sale_usd_sheet": 2.9076923076923076, "note": "Sealed for life", "supplier_note": "免维护"},
+        {"model": "GRA100", "client_code": "GRA100-PEER", "supplier_code": "GRA100-PEER", "qty": 50, "cost_rmb": 28, "sale_usd_sheet": 4.523076923076923, "note": "Sealed for life", "supplier_note": "免维护"},
+        {"model": "G1100", "client_code": "G1100-PEER", "supplier_code": "G1100-PEER", "qty": 20, "cost_rmb": 38, "sale_usd_sheet": 6.138461538461538, "note": "Sealed for life", "supplier_note": "免维护"},
+        {"model": "G1112", "client_code": "G1112-PEER", "supplier_code": "G1112-PEER", "qty": 20, "cost_rmb": 72, "sale_usd_sheet": 11.63076923076923, "note": "Outer ring with oil hole", "supplier_note": "外圈带油孔"},
+        {"model": "204KRR2", "client_code": "204KRR2-PEER", "supplier_code": "204KRR2-PEER", "qty": 100, "cost_rmb": 28, "sale_usd_sheet": 4.523076923076923, "note": "Sealed for life", "supplier_note": "免维护"},
+        {"model": "GRA106", "client_code": "GRA106-PEER", "supplier_code": "GRA106-PEER", "qty": 20, "cost_rmb": 62, "sale_usd_sheet": 10.015384615384615, "note": "Is the outer ring spherical or flat/cylindrical?", "supplier_note": "核实外圈 外平面与外球面 2种"},
+        {"model": "GE25KRRB", "client_code": "GE25KRRB-PEER", "supplier_code": "GE25KRRB-PEER", "qty": 100, "cost_rmb": 31, "sale_usd_sheet": 5.01, "note": "Sealed for life", "supplier_note": "报价为免维护 还有一种高转速可注油的36元"},
+        {"model": "GE30KRRB", "client_code": "GE30KRRB-PEER", "supplier_code": "GE30KRRB-PEER", "qty": 100, "cost_rmb": 37, "sale_usd_sheet": 5.98, "note": "Sealed for life", "supplier_note": "免维护"}
+    ]
+}
