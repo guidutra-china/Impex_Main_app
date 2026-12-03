@@ -1,0 +1,26 @@
+{
+    "source": "PI AP261202ZW (Xiamen Oulejia, Xiamen → Paranaguá, USD) — pago via Xuyu",
+    "description": "Oulejia AP261202ZW — Deep Fitness (pagamento via Xuyu)",
+    "client_company_id": 8,
+    "client_contact_id": 13,
+    "client_reference": "Oulejia AP261202ZW - XUYU",
+    "currency_code": "USD",
+    "cost_currency_code": "USD",
+    "pricing": "separate_commission",
+    "commission_rate": 5,
+    "incoterm": "FOB",
+    "payment_term_id": 8,
+    "category_id": 46,
+    "brand": null,
+    "supplier": {
+        "company_id": 106,
+        "name": "XIAMEN OULEJIA TECHNOLOGY CO., LTD."
+    },
+    "payee_company_id": 112,
+    "supplier_invoice_number": "AP261202ZW - Oulejia",
+    "supplier_invoice_date": "2026-12-02",
+    "lines": [
+        {"model": "DF4000-TFT", "name": "DF4000 Motorized Treadmill 3HP AC, 21.5\" TFT, 3.6mm belt", "category_id": 46, "client_code": "DPF-DF4000-TFT", "supplier_code": "DF4000", "qty": 16, "cost": 800, "note": "3HP AC motor, 21.5'' TFT display, 3.6mm belt, wireless charger, 580*1550mm, 1-24 km/h"},
+        {"model": "DF4000", "name": "DF4000 Motorized Treadmill 3HP AC, 1.8mm belt", "category_id": 46, "client_code": "DPF-DF4000", "supplier_code": "DF4000", "qty": 15, "cost": 625, "note": "3HP AC motor, 1.8mm belt, wireless charger, 580*1550mm, 1-24 km/h"}
+    ]
+}

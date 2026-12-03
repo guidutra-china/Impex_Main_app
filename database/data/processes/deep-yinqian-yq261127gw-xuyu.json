@@ -1,0 +1,29 @@
+{
+    "source": "PI-YQ261127GW (Shandong Yinqian, FOB Tianjin, USD) — pago via Xuyu",
+    "description": "Yinqian YQ261127GW — Deep Fitness (pagamento via Xuyu)",
+    "client_company_id": 8,
+    "client_contact_id": 13,
+    "client_reference": "Yinqian YQ261127GW - XUYU",
+    "currency_code": "USD",
+    "cost_currency_code": "USD",
+    "pricing": "separate_commission",
+    "commission_rate": 5,
+    "incoterm": "FOB",
+    "payment_term_id": 8,
+    "category_id": 28,
+    "brand": null,
+    "supplier": {
+        "company_id": 109,
+        "name": "Shandong Yinqian Fitness Equipment Co., Ltd"
+    },
+    "payee_company_id": 112,
+    "supplier_invoice_number": "YQ261127GW - Yinqian",
+    "supplier_invoice_date": "2026-11-27",
+    "lines": [
+        {"model": "ZH020B", "name": "Smith Machine", "category_id": 28, "client_code": "DPF-ZH020B", "supplier_code": "ZH020B", "qty": 10, "cost": 808.308, "note": "Weight stack 80*2 kg"},
+        {"model": "XVD010", "client_code": "DPF-XVD010", "supplier_code": "XVD010", "qty": 10, "cost": 471.385, "note": null},
+        {"model": "BLT1314", "client_code": "DPF-BLT1314", "supplier_code": "BLT1314", "qty": 15, "cost": 573.2307, "note": "Weight stack 100 kg; color Silver"},
+        {"model": "LT013", "client_code": "DPF-LT013", "supplier_code": "LT013", "qty": 4, "cost": 465.845, "note": "Weight stack 80 kg; color Silver"},
+        {"model": "LT010", "client_code": "DPF-LT010", "supplier_code": "LT010", "qty": 3, "cost": 442.1533, "note": "Weight stack 80 kg; color Silver"}
+    ]
+}

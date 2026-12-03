@@ -159,6 +159,63 @@ class ImportQuotationProcessCommandTest extends TestCase
         $this->assertSame(4, CompanyProduct::count());
     }
 
+    public function test_separate_commission_with_payee_bills_payee_and_adds_commission_cost(): void
+    {
+        $factory = Company::factory()->create(['name' => 'Factory Co']);
+        $payee = Company::factory()->create(['name' => 'Payee Trading']);
+        $existing = Product::create(['name' => 'Smith Machine', 'category_id' => Category::first()->id, 'model_number' => 'ZH020B', 'status' => 'active']);
+
+        $data = json_decode(file_get_contents($this->file), true);
+        $file = $this->writeJson([
+            'client_company_id' => $data['client_company_id'],
+            'client_contact_id' => $data['client_contact_id'],
+            'payment_term_id' => $data['payment_term_id'],
+            'category_id' => $data['category_id'],
+            'client_reference' => 'FACTORY - PAYEE',
+            'cost_currency_code' => 'USD',
+            'fx_rate_cny_per_usd' => null,
+            'embedded_commission' => null,
+            'pricing' => 'separate_commission',
+            'commission_rate' => 5,
+            'brand' => null,
+            'supplier' => ['company_id' => $factory->id, 'name' => $factory->name],
+            'payee_company_id' => $payee->id,
+            'supplier_invoice_number' => 'INV-1 - Factory',
+            'supplier_invoice_date' => '2026-11-27',
+            'lines' => [
+                ['model' => 'ZH020B', 'client_code' => 'DPF-ZH020B', 'supplier_code' => 'ZH020B', 'qty' => 10, 'cost' => 808.308],
+                ['model' => 'SQ-9105', 'name' => 'Round Rubber Dumbbell', 'client_code' => 'DPF-SQ-9105', 'supplier_code' => 'SQ-9105', 'qty' => 3800, 'unit' => 'kg', 'cost' => 0.85],
+            ],
+        ]);
+
+        $this->artisan('processes:import-quotation', ['file' => $file, '--apply' => true])->assertSuccessful();
+
+        // Produto existente casa só pelo modelo; o que falta é criado.
+        $this->assertSame(1, Product::where('model_number', 'ZH020B')->count());
+        $this->assertSame('Round Rubber Dumbbell', Product::where('model_number', 'SQ-9105')->value('name'));
+        $this->assertTrue(CompanyProduct::where(['product_id' => $existing->id, 'company_id' => $factory->id, 'role' => 'supplier'])->exists());
+        $this->assertTrue((bool) CompanyProduct::where(['product_id' => $existing->id, 'company_id' => $payee->id, 'role' => 'supplier'])->value('is_preferred'));
+
+        $pi = ProformaInvoice::where('client_reference', 'FACTORY - PAYEE')->firstOrFail();
+        $items = $pi->items()->orderBy('sort_order')->get();
+        $this->assertSame([$payee->id, $payee->id], $items->pluck('supplier_company_id')->all());
+        $this->assertSame(8083080, $items[0]->unit_price);
+        $this->assertSame($items[0]->unit_cost, $items[0]->unit_price);
+        $this->assertSame('kg', $items[1]->unit);
+
+        // 5% de (10 × 808,308 + 3800 × 0,85) = 5% de 11.313,08
+        $commission = $pi->additionalCosts()->firstOrFail();
+        $this->assertSame('commission', $commission->cost_type->value);
+        $this->assertSame('5% comission', $commission->description);
+        $this->assertSame(5656540, $commission->amount);
+
+        $po = PurchaseOrder::where('proforma_invoice_id', $pi->id)->firstOrFail();
+        $this->assertSame($payee->id, $po->supplier_company_id);
+        $this->assertSame('INV-1 - Factory', $po->supplier_invoice_number);
+        $this->assertSame(PurchaseOrderStatus::SENT, $po->status);
+        $this->assertSame(113130800, $po->total);
+    }
+
     public function test_sale_price_far_from_formula_aborts_without_writing(): void
     {
         $data = json_decode(file_get_contents($this->file), true);

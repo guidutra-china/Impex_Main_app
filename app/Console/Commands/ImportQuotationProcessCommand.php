@@ -9,7 +9,10 @@ use App\Domain\CRM\Enums\CompanyRole;
 use App\Domain\CRM\Models\Company;
 use App\Domain\Financial\Actions\GeneratePaymentScheduleAction;
 use App\Domain\Financial\Actions\OverridePaymentBlocksAction;
+use App\Domain\Financial\Enums\AdditionalCostType;
+use App\Domain\Financial\Enums\BillableTo;
 use App\Domain\Financial\Models\PaymentScheduleItem;
+use App\Domain\Financial\Support\AdditionalCostScheduleSync;
 use App\Domain\Infrastructure\Actions\TransitionStatusAction;
 use App\Domain\Infrastructure\Support\Money;
 use App\Domain\Inquiries\Enums\InquirySource;
@@ -21,6 +24,7 @@ use App\Domain\ProformaInvoices\Models\ProformaInvoice;
 use App\Domain\PurchaseOrders\Actions\GeneratePurchaseOrdersAction;
 use App\Domain\PurchaseOrders\Enums\PurchaseOrderStatus;
 use App\Domain\PurchaseOrders\Models\PurchaseOrder;
+use App\Domain\Quotations\Enums\CommissionType;
 use App\Domain\Quotations\Enums\Incoterm;
 use App\Models\User;
 use Illuminate\Console\Command;
@@ -29,19 +33,26 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Abre um processo completo a partir de uma cotação de fornecedor versionada
- * em database/data/processes/*.json: fornecedor (+ contato), produtos novos
- * da marca com vínculos cliente/fornecedor, Inquiry → PI confirmada → PO do
- * fornecedor enviada.
+ * em database/data/processes/*.json: fornecedor (+ contato), produtos com
+ * vínculos cliente/fornecedor, Inquiry → PI confirmada → PO enviada.
  *
- * Preço de venda = custo ÷ câmbio × (1 + comissão embutida), arredondado a 4
- * casas (escala 10000) e conferido linha a linha contra o valor da planilha de
- * venda — diferença aborta sem gravar. Linhas repetidas do mesmo produto são
- * mantidas (são legítimas).
+ * Dois modos de preço (`pricing`):
+ *  - "embedded" (padrão): venda = valor da planilha enviada ao cliente,
+ *    conferido contra custo ÷ câmbio × (1 + comissão embutida); diferença
+ *    acima de USD 0,01 aborta sem gravar.
+ *  - "separate_commission": venda = custo (÷ câmbio) e a comissão vira
+ *    AdditionalCost COMMISSION separado (`commission_rate` %) cobrado do cliente.
+ *
+ * `supplier.company_id` usa um fornecedor já cadastrado (fábrica);
+ * `payee_company_id` emite PI/PO para quem recebe o pagamento (ex.: Xuyu
+ * pagando pela fábrica) — a fábrica vai no supplier_invoice_number da PO.
+ * Produtos casam por marca + model_number (ou só model_number sem marca).
+ * Linhas repetidas do mesmo produto são mantidas (são legítimas).
  *
  * Transições via TransitionStatusAction, cronograma via regenerate, override do
- * bloqueio do depósito registrado com motivo. Idempotente: produtos casam por
- * marca + model_number; a PI casa por cliente + client_reference. Padrão é
- * dry-run: roda tudo numa transação e desfaz no fim.
+ * bloqueio do depósito registrado com motivo. Idempotente: a PI casa por
+ * cliente + client_reference. Padrão é dry-run: roda tudo numa transação e
+ * desfaz no fim.
  */
 class ImportQuotationProcessCommand extends Command
 {
@@ -54,6 +65,8 @@ class ImportQuotationProcessCommand extends Command
 
     /** @var array<string, mixed> */
     private array $data;
+
+    private float $fx;
 
     private float $costRate;
 
@@ -70,7 +83,8 @@ class ImportQuotationProcessCommand extends Command
         }
 
         $this->data = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
-        $this->costRate = round(1 / (float) $this->data['fx_rate_cny_per_usd'], 8);
+        $this->fx = (float) ($this->data['fx_rate_cny_per_usd'] ?? 1);
+        $this->costRate = round(1 / $this->fx, 8);
 
         $user = User::query()->where('email', $this->option('user'))->first();
 
@@ -105,11 +119,13 @@ class ImportQuotationProcessCommand extends Command
 
         try {
             $supplier = $this->resolveSupplier();
-            $products = $this->resolveProducts($supplier);
-            $pi = $this->findOrCreateProcess($user, $supplier, $products);
+            $payee = $this->resolvePayee($supplier);
+            $products = $this->resolveProducts($supplier, $payee);
+            $pi = $this->findOrCreateProcess($user, $payee, $products);
             $this->confirmPi($pi);
             $this->regenerateSchedule($pi, 'PI');
-            $po = $this->generatePurchaseOrder($pi, $supplier);
+            $po = $this->generatePurchaseOrder($pi, $payee);
+            $this->fillSupplierInvoice($po);
             $this->regenerateSchedule($po, 'PO');
             $this->sendPurchaseOrder($po);
 
@@ -143,14 +159,28 @@ class ImportQuotationProcessCommand extends Command
         return null;
     }
 
-    private function costMinor(array $line): int
+    private function separateCommission(): bool
     {
-        return (int) round($line['cost_rmb'] * Money::SCALE);
+        return ($this->data['pricing'] ?? 'embedded') === 'separate_commission';
     }
 
-    /** Preço de venda = o da planilha enviada ao cliente (4 casas). */
+    private function lineCost(array $line): float
+    {
+        return (float) ($line['cost'] ?? $line['cost_rmb']);
+    }
+
+    private function costMinor(array $line): int
+    {
+        return (int) round($this->lineCost($line) * Money::SCALE);
+    }
+
+    /** Embutida: preço da planilha enviada ao cliente. Separada: custo ÷ câmbio. */
     private function saleMinor(array $line): int
     {
+        if ($this->separateCommission()) {
+            return (int) round($this->lineCost($line) * Money::SCALE / $this->fx);
+        }
+
         return (int) round($line['sale_usd_sheet'] * Money::SCALE);
     }
 
@@ -158,7 +188,7 @@ class ImportQuotationProcessCommand extends Command
     private function formulaSaleMinor(array $line): int
     {
         return (int) round(
-            $line['cost_rmb'] * Money::SCALE / (float) $this->data['fx_rate_cny_per_usd'] * (1 + (float) $this->data['embedded_commission'])
+            $this->lineCost($line) * Money::SCALE / $this->fx * (1 + (float) $this->data['embedded_commission'])
         );
     }
 
@@ -170,6 +200,10 @@ class ImportQuotationProcessCommand extends Command
      */
     private function validatePrices(): array
     {
+        if ($this->separateCommission()) {
+            return [];
+        }
+
         $problems = [];
 
         foreach ($this->data['lines'] as $i => $line) {
@@ -196,6 +230,13 @@ class ImportQuotationProcessCommand extends Command
     private function resolveSupplier(): Company
     {
         $s = $this->data['supplier'];
+
+        if (! empty($s['company_id'])) {
+            $supplier = Company::query()->findOrFail($s['company_id']);
+            $this->line(sprintf('• Fornecedor: já cadastrado %s (id %d)', $supplier->name, $supplier->id));
+
+            return $supplier;
+        }
 
         $resolved = app(ResolveOrCreateCompanyAction::class)->execute(
             $s['name'],
@@ -225,10 +266,23 @@ class ImportQuotationProcessCommand extends Command
         return $supplier;
     }
 
-    /** @return array<string, Product> keyed by model */
-    private function resolveProducts(Company $supplier): array
+    /** Quem recebe o pagamento (PI/PO); por padrão a própria fábrica. */
+    private function resolvePayee(Company $supplier): Company
     {
-        $brand = $this->data['brand'];
+        if (empty($this->data['payee_company_id']) || (int) $this->data['payee_company_id'] === $supplier->id) {
+            return $supplier;
+        }
+
+        $payee = Company::query()->findOrFail($this->data['payee_company_id']);
+        $this->line(sprintf('• Pagamento via: %s (id %d) — PO emitida para ela', $payee->name, $payee->id));
+
+        return $payee;
+    }
+
+    /** @return array<string, Product> keyed by model */
+    private function resolveProducts(Company $supplier, Company $payee): array
+    {
+        $brand = $this->data['brand'] ?? null;
         $products = [];
         $created = 0;
 
@@ -239,15 +293,21 @@ class ImportQuotationProcessCommand extends Command
                 continue;
             }
 
-            $product = Product::query()
-                ->where('brand', $brand)
+            $matches = Product::query()
+                ->when($brand, fn ($q) => $q->where('brand', $brand))
                 ->where('model_number', $model)
-                ->first();
+                ->get();
+
+            if ($matches->count() > 1) {
+                throw new \RuntimeException("Mais de um produto com o modelo {$model}: ".$matches->pluck('id')->implode(', '));
+            }
+
+            $product = $matches->first();
 
             if (! $product) {
                 $product = Product::create([
-                    'name' => trim("Bearing {$model} {$brand} ".($line['name_suffix'] ?? '')),
-                    'category_id' => $this->data['category_id'],
+                    'name' => $line['name'] ?? trim("Bearing {$model} {$brand} ".($line['name_suffix'] ?? '')),
+                    'category_id' => $line['category_id'] ?? $this->data['category_id'],
                     'brand' => $brand,
                     'model_number' => $model,
                     'origin_country' => 'CN',
@@ -256,12 +316,18 @@ class ImportQuotationProcessCommand extends Command
                 $created++;
             }
 
-            $this->upsertLink($product, $supplier->id, 'supplier', [
+            $supplierLink = [
                 'external_code' => $line['supplier_code'],
                 'unit_price' => $this->costMinor($line),
                 'currency_code' => $this->data['cost_currency_code'],
-                'is_preferred' => true,
-            ]);
+                'is_preferred' => $payee->id === $supplier->id,
+            ];
+
+            $this->upsertLink($product, $supplier->id, 'supplier', $supplierLink);
+
+            if ($payee->id !== $supplier->id) {
+                $this->upsertLink($product, $payee->id, 'supplier', ['is_preferred' => true] + $supplierLink);
+            }
 
             $this->upsertLink($product, (int) $this->data['client_company_id'], 'client', [
                 'external_code' => $line['client_code'],
@@ -273,7 +339,7 @@ class ImportQuotationProcessCommand extends Command
             $products[$model] = $product;
         }
 
-        $this->line(sprintf('• Produtos %s: %d criado(s), %d já existia(m)', $brand, $created, count($products) - $created));
+        $this->line(sprintf('• Produtos%s: %d criado(s), %d já existia(m)', $brand ? " {$brand}" : '', $created, count($products) - $created));
 
         return $products;
     }
@@ -297,7 +363,7 @@ class ImportQuotationProcessCommand extends Command
     }
 
     /** @param array<string, Product> $products */
-    private function findOrCreateProcess(User $user, Company $supplier, array $products): ProformaInvoice
+    private function findOrCreateProcess(User $user, Company $payee, array $products): ProformaInvoice
     {
         $existing = ProformaInvoice::query()
             ->where('company_id', $this->data['client_company_id'])
@@ -315,7 +381,7 @@ class ImportQuotationProcessCommand extends Command
         }
 
         $inquiry = Inquiry::create([
-            'description' => "{$this->data['brand']} bearings — {$this->data['client_reference']}",
+            'description' => $this->data['description'] ?? "{$this->data['brand']} bearings — {$this->data['client_reference']}",
             'company_id' => $this->data['client_company_id'],
             'contact_id' => $this->data['client_contact_id'],
             'status' => InquiryStatus::RECEIVED,
@@ -332,7 +398,7 @@ class ImportQuotationProcessCommand extends Command
                 'product_id' => $products[$line['model']]->id,
                 'description' => $line['client_code'],
                 'quantity' => $line['qty'],
-                'unit' => 'pcs',
+                'unit' => $line['unit'] ?? 'pcs',
                 'specifications' => $products[$line['model']]->name,
                 'notes' => $line['supplier_note'] ?? null,
                 'sort_order' => $i,
@@ -365,10 +431,10 @@ class ImportQuotationProcessCommand extends Command
 
             $pi->items()->create([
                 'product_id' => $product->id,
-                'supplier_company_id' => $supplier->id,
+                'supplier_company_id' => $payee->id,
                 'description' => $product->name,
                 'quantity' => $line['qty'],
-                'unit' => 'pcs',
+                'unit' => $line['unit'] ?? 'pcs',
                 'unit_price' => $this->saleMinor($line),
                 'unit_cost' => $this->costMinor($line),
                 'cost_currency_code' => $this->data['cost_currency_code'],
@@ -380,10 +446,41 @@ class ImportQuotationProcessCommand extends Command
 
         $this->line("• PI: criada {$pi->reference}");
 
+        if ($this->separateCommission()) {
+            $this->addCommission($user, $pi);
+        }
+
         $transition->execute($pi, ProformaInvoiceStatus::SENT);
         $this->line('• PI: draft → sent');
 
         return $pi->fresh();
+    }
+
+    /** Comissão separada sobre o total dos itens, cobrada do cliente (padrão "5% comission"). */
+    private function addCommission(User $user, ProformaInvoice $pi): void
+    {
+        $rate = (float) $this->data['commission_rate'];
+        $subtotal = $pi->items()->get()->sum(fn ($item) => (int) round($item->quantity * $item->unit_price));
+        $amount = (int) round($subtotal * $rate / 100);
+        $label = rtrim(rtrim(number_format($rate, 2, '.', ''), '0'), '.');
+
+        $cost = $pi->additionalCosts()->create([
+            'cost_type' => AdditionalCostType::COMMISSION,
+            'commission_rate' => $rate,
+            'commission_mode' => CommissionType::SEPARATE,
+            'description' => $this->data['commission_description'] ?? "{$label}% comission",
+            'amount' => $amount,
+            'currency_code' => $this->data['currency_code'],
+            'amount_in_document_currency' => $amount,
+            'billable_to' => BillableTo::CLIENT,
+            'cost_date' => now()->toDateString(),
+            'status' => 'pending',
+            'created_by' => $user->id,
+        ]);
+
+        AdditionalCostScheduleSync::syncPrimaryLeg($cost->fresh(), $pi);
+
+        $this->line(sprintf('• PI: comissão %s%% separada = %s %s', $label, $this->data['currency_code'], Money::format($amount)));
     }
 
     private function confirmPi(ProformaInvoice $pi): void
@@ -449,6 +546,21 @@ class ImportQuotationProcessCommand extends Command
         return $po;
     }
 
+    /** Nº/data da invoice do fornecedor na PO, só se ainda vazios. */
+    private function fillSupplierInvoice(PurchaseOrder $po): void
+    {
+        if (empty($this->data['supplier_invoice_number']) || filled($po->supplier_invoice_number)) {
+            return;
+        }
+
+        $po->update([
+            'supplier_invoice_number' => $this->data['supplier_invoice_number'],
+            'supplier_invoice_date' => $this->data['supplier_invoice_date'] ?? null,
+        ]);
+
+        $this->line("• PO: invoice do fornecedor {$this->data['supplier_invoice_number']}");
+    }
+
     private function sendPurchaseOrder(PurchaseOrder $po): void
     {
         $po = $po->fresh();
@@ -466,30 +578,37 @@ class ImportQuotationProcessCommand extends Command
 
     private function report(ProformaInvoice $pi, PurchaseOrder $po): void
     {
-        $sheetSale = collect($this->data['lines'])->sum(fn ($l) => $l['qty'] * $l['sale_usd_sheet']);
-        $sheetCost = collect($this->data['lines'])->sum(fn ($l) => $l['qty'] * $l['cost_rmb']);
+        $expectedSale = collect($this->data['lines'])->sum(fn ($l) => $l['qty'] * $this->saleMinor($l)) / Money::SCALE;
+        $sheetCost = collect($this->data['lines'])->sum(fn ($l) => $l['qty'] * $this->lineCost($l));
+        $costCurrency = $this->data['cost_currency_code'];
 
         $this->newLine();
         $this->table(
-            ['#', 'Produto', 'Cód. cliente', 'Qtd', 'Custo CNY', 'Venda USD'],
+            ['#', 'Produto', 'Cód. cliente', 'Qtd', "Custo {$costCurrency}", "Venda {$pi->currency_code}"],
             $pi->items()->with('product')->orderBy('sort_order')->get()->map(fn ($item, $i) => [
                 $i + 1,
                 $item->product?->name,
                 $this->data['lines'][$i]['client_code'] ?? '',
-                $item->quantity,
-                Money::format($item->unit_cost),
+                $item->quantity.' '.$item->unit,
+                Money::format($item->unit_cost, 4),
                 Money::format($item->unit_price, 4),
             ])->all(),
         );
 
         $this->info("{$pi->inquiry?->reference} — {$pi->inquiry?->status->value}");
-        $this->info(sprintf('%s — %s — %s — total %s %s (planilha %s) — margem %.2f%%',
+        $this->info(sprintf('%s — %s — %s — total %s %s (itens esperados %s) — margem %.2f%%',
             $pi->reference, $pi->status->value, $pi->incoterm?->value, $pi->currency_code,
-            Money::format($pi->total), number_format($sheetSale, 2), $pi->margin));
+            Money::format($pi->total), number_format($expectedSale, 2), $pi->margin));
+
+        foreach ($pi->additionalCosts()->get() as $cost) {
+            $this->info(sprintf('  + %s: %s %s', $cost->description, $cost->currency_code, Money::format($cost->amount)));
+        }
+
         $this->table(['Parcela PI', 'Valor', 'Status', 'Override'], $this->scheduleRows($pi));
 
-        $this->info(sprintf('%s — %s — total %s %s (planilha %s)',
-            $po->reference, $po->status->value, $po->currency_code, Money::format($po->total), number_format($sheetCost, 2)));
+        $this->info(sprintf('%s — %s — %s — invoice %s — total %s %s (planilha %s)',
+            $po->reference, $po->status->value, $po->supplierCompany?->name,
+            $po->supplier_invoice_number ?? '—', $po->currency_code, Money::format($po->total), number_format($sheetCost, 2)));
         $this->table(['Parcela PO', 'Valor', 'Status', 'Override'], $this->scheduleRows($po));
     }
 
