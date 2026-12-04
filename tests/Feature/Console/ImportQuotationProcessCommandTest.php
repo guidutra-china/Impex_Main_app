@@ -9,6 +9,7 @@ use App\Domain\Catalog\Models\Product;
 use App\Domain\CRM\Models\Company;
 use App\Domain\CRM\Models\Contact;
 use App\Domain\Financial\Models\PaymentScheduleItem;
+use App\Domain\Infrastructure\Models\StateTransition;
 use App\Domain\Inquiries\Enums\InquiryStatus;
 use App\Domain\Inquiries\Models\Inquiry;
 use App\Domain\ProformaInvoices\Enums\ProformaInvoiceStatus;
@@ -256,8 +257,15 @@ class ImportQuotationProcessCommandTest extends TestCase
 
         $revision = $this->writeRevision();
         $this->artisan('processes:import-quotation', ['file' => $revision, '--apply' => true])->assertSuccessful();
-        // Reexecutar a revisão não muda nada.
-        $this->artisan('processes:import-quotation', ['file' => $revision, '--apply' => true])->assertSuccessful();
+
+        // Reexecutar a revisão não reabre a PI nem regenera nada.
+        $transitions = StateTransition::count();
+        $scheduleIds = PaymentScheduleItem::orderBy('id')->pluck('id')->all();
+        $this->artisan('processes:import-quotation', ['file' => $revision, '--apply' => true])
+            ->expectsOutputToContain('revisão sem diferenças')
+            ->assertSuccessful();
+        $this->assertSame($transitions, StateTransition::count());
+        $this->assertSame($scheduleIds, PaymentScheduleItem::orderBy('id')->pluck('id')->all());
 
         $this->assertSame(1, ProformaInvoice::count());
         $pi = $pi->fresh();

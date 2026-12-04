@@ -79,6 +79,9 @@ class ImportQuotationProcessCommand extends Command
 
     private float $costRate;
 
+    /** Revisão sem nenhuma diferença: PI não é reaberta nem cronogramas/PO mexidos. */
+    private bool $revisionUnchanged = false;
+
     public function handle(): int
     {
         $apply = (bool) $this->option('apply');
@@ -132,10 +135,17 @@ class ImportQuotationProcessCommand extends Command
             $products = $this->resolveProducts($supplier, $payee);
             $pi = $this->findOrCreateProcess($user, $payee, $products);
             $this->confirmPi($pi);
-            $this->regenerateSchedule($pi, 'PI');
+
+            if (! $this->revisionUnchanged) {
+                $this->regenerateSchedule($pi, 'PI');
+            }
+
             $po = $this->generatePurchaseOrder($pi, $payee);
             $this->fillSupplierInvoice($po);
-            $this->regenerateSchedule($po, 'PO');
+
+            if (! $this->revisionUnchanged) {
+                $this->regenerateSchedule($po, 'PO');
+            }
             $this->sendPurchaseOrder($po);
 
             $this->report($pi->fresh(), $po->fresh());
@@ -499,21 +509,9 @@ class ImportQuotationProcessCommand extends Command
      */
     private function reviseItems(ProformaInvoice $pi, Company $payee, array $products): void
     {
-        $transition = app(TransitionStatusAction::class);
-
-        if ($pi->status === ProformaInvoiceStatus::CONFIRMED) {
-            $transition->execute($pi, ProformaInvoiceStatus::SENT, 'Revisão: '.$this->data['source']);
-            $pi = $pi->fresh();
-            $this->line('• PI: confirmed → sent (revisão)');
-        }
-
-        if (! in_array($pi->status, [ProformaInvoiceStatus::DRAFT, ProformaInvoiceStatus::SENT], true)) {
-            throw new \RuntimeException("Revisão: PI {$pi->reference} em {$pi->status->value} não pode ser editada.");
-        }
-
+        // 1ª passada: só calcula — nada é gravado nem reaberto se não houver diferença.
         $unmatched = $pi->items()->orderBy('sort_order')->orderBy('id')->get();
-        $changed = 0;
-        $created = 0;
+        $plan = [];
 
         foreach ($this->data['lines'] as $i => $line) {
             $product = $products[$line['model']];
@@ -533,30 +531,21 @@ class ImportQuotationProcessCommand extends Command
             }
 
             if ($key === false) {
-                $pi->items()->create($values + [
+                $plan[] = ['line' => $line, 'item' => null, 'values' => $values + [
                     'product_id' => $product->id,
                     'supplier_company_id' => $payee->id,
                     'description' => $product->name,
                     'unit' => $line['unit'] ?? 'pcs',
                     'notes' => $line['note'] ?? null,
-                ]);
-                $created++;
-                $this->line(sprintf('  + %s: nova linha, %d × %s', $line['model'], $line['qty'], Money::format($values['unit_price'], 4)));
+                ]];
 
                 continue;
             }
 
             $item = $unmatched->pull($key);
-            $before = sprintf('%d × %s (custo %s)', $item->quantity, Money::format($item->unit_price, 4), Money::format($item->unit_cost, 4));
+            $plan[] = ['line' => $line, 'item' => $item, 'before' => sprintf('%d × %s (custo %s)',
+                $item->quantity, Money::format($item->unit_price, 4), Money::format($item->unit_cost, 4))];
             $item->fill($values);
-
-            if ($item->isDirty(['quantity', 'unit_price', 'unit_cost'])) {
-                $this->line(sprintf('  ~ %s: %s → %d × %s (custo %s)', $line['model'], $before, $item->quantity,
-                    Money::format($item->unit_price, 4), Money::format($item->unit_cost, 4)));
-                $changed++;
-            }
-
-            $item->save();
         }
 
         if ($unmatched->isNotEmpty()) {
@@ -564,7 +553,53 @@ class ImportQuotationProcessCommand extends Command
                 .$unmatched->map(fn ($item) => "#{$item->id} {$item->description} ×{$item->quantity}")->implode(', '));
         }
 
-        if ($pi->client_reference !== $this->data['client_reference']) {
+        $referenceChanged = $pi->client_reference !== $this->data['client_reference'];
+        $hasChanges = $referenceChanged || collect($plan)->contains(fn ($step) => $step['item'] === null || $step['item']->isDirty());
+
+        if (! $hasChanges) {
+            $this->revisionUnchanged = true;
+            $this->line('• PI: revisão sem diferenças — nada a alterar');
+
+            return;
+        }
+
+        // 2ª passada: reabre a PI confirmada e grava.
+        if ($pi->status === ProformaInvoiceStatus::CONFIRMED) {
+            app(TransitionStatusAction::class)->execute($pi, ProformaInvoiceStatus::SENT, 'Revisão: '.$this->data['source']);
+            $pi = $pi->fresh();
+            $this->line('• PI: confirmed → sent (revisão)');
+        }
+
+        if (! in_array($pi->status, [ProformaInvoiceStatus::DRAFT, ProformaInvoiceStatus::SENT], true)) {
+            throw new \RuntimeException("Revisão: PI {$pi->reference} em {$pi->status->value} não pode ser editada.");
+        }
+
+        $changed = 0;
+        $created = 0;
+
+        foreach ($plan as $step) {
+            $line = $step['line'];
+
+            if ($step['item'] === null) {
+                $pi->items()->create($step['values']);
+                $created++;
+                $this->line(sprintf('  + %s: nova linha, %d × %s', $line['model'], $line['qty'], Money::format($step['values']['unit_price'], 4)));
+
+                continue;
+            }
+
+            $item = $step['item'];
+
+            if ($item->isDirty(['quantity', 'unit_price', 'unit_cost'])) {
+                $this->line(sprintf('  ~ %s: %s → %d × %s (custo %s)', $line['model'], $step['before'], $item->quantity,
+                    Money::format($item->unit_price, 4), Money::format($item->unit_cost, 4)));
+                $changed++;
+            }
+
+            $item->save();
+        }
+
+        if ($referenceChanged) {
             $pi->update(['client_reference' => $this->data['client_reference']]);
             $this->line("• PI: ref. do cliente → {$this->data['client_reference']}");
         }
@@ -630,7 +665,7 @@ class ImportQuotationProcessCommand extends Command
             ->where('supplier_company_id', $supplier->id)
             ->first();
 
-        if ($existing && $this->revise()) {
+        if ($existing && $this->revise() && ! $this->revisionUnchanged) {
             if (! in_array($existing->status, [PurchaseOrderStatus::DRAFT, PurchaseOrderStatus::SENT], true)) {
                 throw new \RuntimeException("Revisão: PO {$existing->reference} em {$existing->status->value} não sincroniza pelo comando.");
             }
