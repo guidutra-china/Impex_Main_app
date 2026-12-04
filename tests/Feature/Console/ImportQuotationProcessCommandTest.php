@@ -227,4 +227,93 @@ class ImportQuotationProcessCommandTest extends TestCase
         $this->assertSame(0, Product::where('brand', 'PEER')->count());
         $this->assertSame(0, ProformaInvoice::count());
     }
+
+    /** Revisão do processo base: G1200 5→8, nova linha 30BD40 (custo inverso), G1200 repetida e GE25 mantidas. */
+    private function writeRevision(array $overrides = []): string
+    {
+        $data = json_decode(file_get_contents($this->file), true);
+        $data['revise'] = true;
+        $data['revises_client_reference'] = 'PEER TEST';
+        $data['client_reference'] = 'PEER TEST REV 3';
+        $data['lines'] = [
+            ['model' => '30BD40', 'client_code' => '30BD40', 'supplier_code' => '30BD40', 'qty' => 300, 'cost_rmb' => 25.81, 'sale_usd_sheet' => 4.17, 'note' => '4 months delivery'],
+            ['model' => 'G1200', 'client_code' => 'G1200-PEER', 'supplier_code' => 'G1200-PEER', 'qty' => 8, 'cost_rmb' => 169, 'sale_usd_sheet' => 27.3, 'note' => null],
+            ['model' => 'GE25KRRB', 'client_code' => 'GE25KRRB-PEER', 'supplier_code' => 'GE25KRRB-X', 'qty' => 100, 'cost_rmb' => 31, 'sale_usd_sheet' => 5.01, 'note' => null],
+            ['model' => 'G1200', 'client_code' => 'G1200-PEER', 'supplier_code' => 'G1200-PEER', 'qty' => 2, 'cost_rmb' => 169, 'sale_usd_sheet' => 27.3, 'note' => null],
+        ];
+
+        $path = tempnam(sys_get_temp_dir(), 'quote').'.json';
+        file_put_contents($path, json_encode(array_merge($data, $overrides)));
+
+        return $path;
+    }
+
+    public function test_revise_updates_existing_pi_and_resyncs_po(): void
+    {
+        $this->artisan('processes:import-quotation', ['file' => $this->file, '--apply' => true])->assertSuccessful();
+        $pi = ProformaInvoice::where('client_reference', 'PEER TEST')->firstOrFail();
+        $originalIds = $pi->items()->orderBy('sort_order')->pluck('id')->all();
+
+        $revision = $this->writeRevision();
+        $this->artisan('processes:import-quotation', ['file' => $revision, '--apply' => true])->assertSuccessful();
+        // Reexecutar a revisão não muda nada.
+        $this->artisan('processes:import-quotation', ['file' => $revision, '--apply' => true])->assertSuccessful();
+
+        $this->assertSame(1, ProformaInvoice::count());
+        $pi = $pi->fresh();
+        $this->assertSame('PEER TEST REV 3', $pi->client_reference);
+        $this->assertSame(ProformaInvoiceStatus::CONFIRMED, $pi->status);
+
+        $items = $pi->items()->with('product')->orderBy('sort_order')->get();
+        $this->assertSame(['30BD40', 'G1200', 'GE25KRRB', 'G1200'], $items->pluck('product.model_number')->all());
+        $this->assertSame([300, 8, 100, 2], $items->pluck('quantity')->all());
+        // Linhas existentes mantidas (mesmo id), repetidas pareadas na ordem.
+        $this->assertSame($originalIds, [$items[1]->id, $items[2]->id, $items[3]->id]);
+        $this->assertSame(41700, $items[0]->unit_price);
+        $this->assertSame(258100, $items[0]->unit_cost);
+        $this->assertSame('4 months delivery', $items[0]->notes);
+        $this->assertSame('Sealed for life', $items[2]->notes);
+
+        $po = PurchaseOrder::where('proforma_invoice_id', $pi->id)->firstOrFail();
+        $this->assertSame(1, PurchaseOrder::count());
+        $this->assertSame(4, $po->items()->count());
+        $this->assertSame(300 * 258100 + (8 + 2) * 1690000 + 100 * 310000, $po->fresh()->total);
+    }
+
+    public function test_revise_overwrites_supplier_link_cost(): void
+    {
+        $this->artisan('processes:import-quotation', ['file' => $this->file, '--apply' => true])->assertSuccessful();
+        $product = Product::create(['name' => 'Bearing 30BD40 PEER', 'category_id' => Category::first()->id, 'brand' => 'PEER', 'model_number' => '30BD40', 'status' => 'active']);
+        $supplier = Company::where('name', 'Jiasheng Riji International Co., Ltd')->firstOrFail();
+        CompanyProduct::create(['company_id' => $supplier->id, 'product_id' => $product->id, 'role' => 'supplier', 'unit_price' => 370000, 'currency_code' => 'CNY']);
+
+        $this->artisan('processes:import-quotation', ['file' => $this->writeRevision(), '--apply' => true])->assertSuccessful();
+
+        $this->assertSame(258100, CompanyProduct::where(['company_id' => $supplier->id, 'product_id' => $product->id, 'role' => 'supplier'])->value('unit_price'));
+    }
+
+    public function test_revise_aborts_when_pi_has_lines_missing_from_json(): void
+    {
+        $this->artisan('processes:import-quotation', ['file' => $this->file, '--apply' => true])->assertSuccessful();
+
+        $data = json_decode(file_get_contents($this->writeRevision()), true);
+        array_pop($data['lines']); // segunda linha G1200 some
+        $path = tempnam(sys_get_temp_dir(), 'quote').'.json';
+        file_put_contents($path, json_encode($data));
+
+        $this->artisan('processes:import-quotation', ['file' => $path, '--apply' => true])->assertFailed();
+
+        $pi = ProformaInvoice::firstOrFail();
+        $this->assertSame('PEER TEST', $pi->client_reference);
+        $this->assertSame(ProformaInvoiceStatus::CONFIRMED, $pi->status);
+        $this->assertSame([5, 100, 2], $pi->items()->orderBy('sort_order')->pluck('quantity')->all());
+        $this->assertSame(0, Product::where('model_number', '30BD40')->count());
+    }
+
+    public function test_revise_without_existing_pi_aborts(): void
+    {
+        $this->artisan('processes:import-quotation', ['file' => $this->writeRevision(), '--apply' => true])->assertFailed();
+
+        $this->assertSame(0, ProformaInvoice::count());
+    }
 }

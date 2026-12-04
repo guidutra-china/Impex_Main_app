@@ -53,6 +53,15 @@ use Illuminate\Support\Facades\DB;
  * bloqueio do depósito registrado com motivo. Idempotente: a PI casa por
  * cliente + client_reference. Padrão é dry-run: roda tudo numa transação e
  * desfaz no fim.
+ *
+ * Revisão (`revise: true`): a PI existente (casada por `client_reference` ou
+ * `revises_client_reference`) tem as linhas sincronizadas com o JSON — linhas
+ * casam por produto na ordem (repetidas continuam separadas), quantidade,
+ * preço, custo e ordem são atualizados e linhas novas são incluídas; linha da
+ * PI ausente do JSON aborta sem gravar. PI confirmada volta a sent para editar
+ * e é reconfirmada; a PO (draft/sent) é ressincronizada pelo
+ * GeneratePurchaseOrdersAction. O custo do vínculo do fornecedor passa a ser o
+ * da revisão (cotação mais nova).
  */
 class ImportQuotationProcessCommand extends Command
 {
@@ -157,6 +166,11 @@ class ImportQuotationProcessCommand extends Command
         }
 
         return null;
+    }
+
+    private function revise(): bool
+    {
+        return (bool) ($this->data['revise'] ?? false);
     }
 
     private function separateCommission(): bool
@@ -323,10 +337,12 @@ class ImportQuotationProcessCommand extends Command
                 'is_preferred' => $payee->id === $supplier->id,
             ];
 
-            $this->upsertLink($product, $supplier->id, 'supplier', $supplierLink);
+            $overwrite = $this->revise() ? ['unit_price', 'currency_code'] : [];
+
+            $this->upsertLink($product, $supplier->id, 'supplier', $supplierLink, $overwrite);
 
             if ($payee->id !== $supplier->id) {
-                $this->upsertLink($product, $payee->id, 'supplier', ['is_preferred' => true] + $supplierLink);
+                $this->upsertLink($product, $payee->id, 'supplier', ['is_preferred' => true] + $supplierLink, $overwrite);
             }
 
             $this->upsertLink($product, (int) $this->data['client_company_id'], 'client', [
@@ -344,8 +360,13 @@ class ImportQuotationProcessCommand extends Command
         return $products;
     }
 
-    /** Preenche o vínculo; campos já preenchidos à mão não são sobrescritos. */
-    private function upsertLink(Product $product, int $companyId, string $role, array $values): void
+    /**
+     * Preenche o vínculo; campos já preenchidos à mão não são sobrescritos,
+     * exceto os listados em $overwrite.
+     *
+     * @param  list<string>  $overwrite
+     */
+    private function upsertLink(Product $product, int $companyId, string $role, array $values, array $overwrite = []): void
     {
         $link = CompanyProduct::query()->firstOrNew([
             'company_id' => $companyId,
@@ -354,7 +375,7 @@ class ImportQuotationProcessCommand extends Command
         ]);
 
         foreach ($values as $field => $value) {
-            if ($value !== null && blank($link->{$field})) {
+            if ($value !== null && (blank($link->{$field}) || in_array($field, $overwrite, true))) {
                 $link->{$field} = $value;
             }
         }
@@ -365,9 +386,14 @@ class ImportQuotationProcessCommand extends Command
     /** @param array<string, Product> $products */
     private function findOrCreateProcess(User $user, Company $payee, array $products): ProformaInvoice
     {
+        $references = array_values(array_filter([
+            $this->data['client_reference'],
+            $this->revise() ? ($this->data['revises_client_reference'] ?? null) : null,
+        ]));
+
         $existing = ProformaInvoice::query()
             ->where('company_id', $this->data['client_company_id'])
-            ->where('client_reference', $this->data['client_reference'])
+            ->whereIn('client_reference', $references)
             ->get();
 
         if ($existing->count() > 1) {
@@ -377,7 +403,15 @@ class ImportQuotationProcessCommand extends Command
         if ($pi = $existing->first()) {
             $this->line("• Processo já existe: {$pi->inquiry?->reference} / {$pi->reference} ({$pi->status->value})");
 
-            return $pi;
+            if ($this->revise()) {
+                $this->reviseItems($pi, $payee, $products);
+            }
+
+            return $pi->fresh();
+        }
+
+        if ($this->revise() && filled($this->data['revises_client_reference'] ?? null)) {
+            throw new \RuntimeException('Revisão: PI a revisar não encontrada (ref. '.implode(' / ', $references).').');
         }
 
         $inquiry = Inquiry::create([
@@ -456,6 +490,88 @@ class ImportQuotationProcessCommand extends Command
         return $pi->fresh();
     }
 
+    /**
+     * Sincroniza as linhas da PI existente com o JSON. Casa por produto na
+     * ordem do JSON (linhas repetidas pareiam uma a uma); linha da PI que
+     * sobrar aborta — revisão nunca apaga item de documento.
+     *
+     * @param  array<string, Product>  $products
+     */
+    private function reviseItems(ProformaInvoice $pi, Company $payee, array $products): void
+    {
+        $transition = app(TransitionStatusAction::class);
+
+        if ($pi->status === ProformaInvoiceStatus::CONFIRMED) {
+            $transition->execute($pi, ProformaInvoiceStatus::SENT, 'Revisão: '.$this->data['source']);
+            $pi = $pi->fresh();
+            $this->line('• PI: confirmed → sent (revisão)');
+        }
+
+        if (! in_array($pi->status, [ProformaInvoiceStatus::DRAFT, ProformaInvoiceStatus::SENT], true)) {
+            throw new \RuntimeException("Revisão: PI {$pi->reference} em {$pi->status->value} não pode ser editada.");
+        }
+
+        $unmatched = $pi->items()->orderBy('sort_order')->orderBy('id')->get();
+        $changed = 0;
+        $created = 0;
+
+        foreach ($this->data['lines'] as $i => $line) {
+            $product = $products[$line['model']];
+            $key = $unmatched->search(fn ($item) => $item->product_id === $product->id);
+
+            $values = [
+                'quantity' => $line['qty'],
+                'unit_price' => $this->saleMinor($line),
+                'unit_cost' => $this->costMinor($line),
+                'cost_currency_code' => $this->data['cost_currency_code'],
+                'cost_exchange_rate' => $this->costRate,
+                'sort_order' => $i + 1,
+            ];
+
+            if (array_key_exists('note', $line) && $line['note'] !== null) {
+                $values['notes'] = $line['note'];
+            }
+
+            if ($key === false) {
+                $pi->items()->create($values + [
+                    'product_id' => $product->id,
+                    'supplier_company_id' => $payee->id,
+                    'description' => $product->name,
+                    'unit' => $line['unit'] ?? 'pcs',
+                    'notes' => $line['note'] ?? null,
+                ]);
+                $created++;
+                $this->line(sprintf('  + %s: nova linha, %d × %s', $line['model'], $line['qty'], Money::format($values['unit_price'], 4)));
+
+                continue;
+            }
+
+            $item = $unmatched->pull($key);
+            $before = sprintf('%d × %s (custo %s)', $item->quantity, Money::format($item->unit_price, 4), Money::format($item->unit_cost, 4));
+            $item->fill($values);
+
+            if ($item->isDirty(['quantity', 'unit_price', 'unit_cost'])) {
+                $this->line(sprintf('  ~ %s: %s → %d × %s (custo %s)', $line['model'], $before, $item->quantity,
+                    Money::format($item->unit_price, 4), Money::format($item->unit_cost, 4)));
+                $changed++;
+            }
+
+            $item->save();
+        }
+
+        if ($unmatched->isNotEmpty()) {
+            throw new \RuntimeException('Revisão: linhas da PI ausentes do JSON (nada foi gravado): '
+                .$unmatched->map(fn ($item) => "#{$item->id} {$item->description} ×{$item->quantity}")->implode(', '));
+        }
+
+        if ($pi->client_reference !== $this->data['client_reference']) {
+            $pi->update(['client_reference' => $this->data['client_reference']]);
+            $this->line("• PI: ref. do cliente → {$this->data['client_reference']}");
+        }
+
+        $this->line("• PI: revisão — {$changed} linha(s) alterada(s), {$created} incluída(s)");
+    }
+
     /** Comissão separada sobre o total dos itens, cobrada do cliente (padrão "5% comission"). */
     private function addCommission(User $user, ProformaInvoice $pi): void
     {
@@ -513,6 +629,23 @@ class ImportQuotationProcessCommand extends Command
             ->where('proforma_invoice_id', $pi->id)
             ->where('supplier_company_id', $supplier->id)
             ->first();
+
+        if ($existing && $this->revise()) {
+            if (! in_array($existing->status, [PurchaseOrderStatus::DRAFT, PurchaseOrderStatus::SENT], true)) {
+                throw new \RuntimeException("Revisão: PO {$existing->reference} em {$existing->status->value} não sincroniza pelo comando.");
+            }
+
+            $action = new GeneratePurchaseOrdersAction;
+            $action->execute($pi->fresh());
+
+            if ($action->getSkippedShippedItems()->isNotEmpty()) {
+                throw new \RuntimeException("Revisão: PO {$existing->reference} tem linhas já alocadas em embarque abaixo da nova quantidade.");
+            }
+
+            $this->line("• PO: {$existing->reference} ressincronizada com a PI");
+
+            return $existing->fresh();
+        }
 
         if ($existing) {
             $this->line("• PO: já existe {$existing->reference} ({$existing->status->value})");
