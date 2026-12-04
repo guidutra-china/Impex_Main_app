@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Domain\Catalog\Models\CompanyProduct;
 use App\Domain\Catalog\Models\Product;
+use App\Domain\Catalog\Models\ProductImage;
 use App\Domain\CRM\Actions\ResolveOrCreateCompanyAction;
 use App\Domain\CRM\Enums\CompanyRole;
 use App\Domain\CRM\Models\Company;
@@ -30,6 +31,8 @@ use App\Models\User;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 /**
  * Abre um processo completo a partir de uma cotação de fornecedor versionada
@@ -62,6 +65,10 @@ use Illuminate\Support\Facades\DB;
  * e é reconfirmada; a PO (draft/sent) é ressincronizada pelo
  * GeneratePurchaseOrdersAction. O custo do vínculo do fornecedor passa a ser o
  * da revisão (cotação mais nova).
+ *
+ * Foto (`photo` na linha, caminho relativo ao JSON): anexada ao produto que
+ * ainda não tem imagem (galeria + avatar). Processo já existente sem nada a
+ * mudar não regenera cronogramas (regenerar apaga parcelas e overrides).
  */
 class ImportQuotationProcessCommand extends Command
 {
@@ -79,8 +86,16 @@ class ImportQuotationProcessCommand extends Command
 
     private float $costRate;
 
-    /** Revisão sem nenhuma diferença: PI não é reaberta nem cronogramas/PO mexidos. */
-    private bool $revisionUnchanged = false;
+    /** Processo já existente sem diferença: PI não é reaberta nem cronogramas/PO mexidos. */
+    private bool $processUnchanged = false;
+
+    /** Pasta do JSON — `photo` das linhas é relativo a ela. */
+    private string $baseDir;
+
+    /** @var list<string> fotos gravadas no disco public, apagadas se a transação for desfeita */
+    private array $storedPhotos = [];
+
+    private int $photosAttached = 0;
 
     public function handle(): int
     {
@@ -95,6 +110,15 @@ class ImportQuotationProcessCommand extends Command
         }
 
         $this->data = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
+        $this->baseDir = dirname($path);
+
+        foreach ($this->data['lines'] as $line) {
+            if (filled($line['photo'] ?? null) && ! is_file($this->photoPath($line))) {
+                $this->error("Foto não encontrada para {$line['model']}: {$line['photo']}");
+
+                return self::FAILURE;
+            }
+        }
         $this->fx = (float) ($this->data['fx_rate_cny_per_usd'] ?? 1);
         $this->costRate = round(1 / $this->fx, 8);
 
@@ -136,14 +160,14 @@ class ImportQuotationProcessCommand extends Command
             $pi = $this->findOrCreateProcess($user, $payee, $products);
             $this->confirmPi($pi);
 
-            if (! $this->revisionUnchanged) {
+            if (! $this->processUnchanged) {
                 $this->regenerateSchedule($pi, 'PI');
             }
 
             $po = $this->generatePurchaseOrder($pi, $payee);
             $this->fillSupplierInvoice($po);
 
-            if (! $this->revisionUnchanged) {
+            if (! $this->processUnchanged) {
                 $this->regenerateSchedule($po, 'PO');
             }
             $this->sendPurchaseOrder($po);
@@ -155,10 +179,12 @@ class ImportQuotationProcessCommand extends Command
                 $this->info('Aplicado.');
             } else {
                 DB::rollBack();
+                $this->deleteStoredPhotos();
                 $this->warn('[DRY RUN] Nada foi gravado. Rode com --apply para persistir.');
             }
         } catch (\Throwable $e) {
             DB::rollBack();
+            $this->deleteStoredPhotos();
             $this->error('Falhou, nada foi gravado: '.$e->getMessage());
 
             return self::FAILURE;
@@ -257,6 +283,23 @@ class ImportQuotationProcessCommand extends Command
 
         if (! empty($s['company_id'])) {
             $supplier = Company::query()->findOrFail($s['company_id']);
+            $this->line(sprintf('• Fornecedor: já cadastrado %s (id %d)', $supplier->name, $supplier->id));
+
+            return $supplier;
+        }
+
+        // Fornecedor já cadastrado com id/nome diferentes entre dev e prod:
+        // casa por trecho do nome e exige exatamente uma empresa.
+        if (filled($s['match_name'] ?? null)) {
+            $matches = Company::query()->where('name', 'like', '%'.$s['match_name'].'%')->get();
+
+            if ($matches->count() !== 1) {
+                throw new \RuntimeException(sprintf('Fornecedor "%s": %d empresa(s) encontrada(s)%s — esperado exatamente 1.',
+                    $s['match_name'], $matches->count(),
+                    $matches->isEmpty() ? '' : ' ('.$matches->map(fn ($c) => "{$c->id} {$c->name}")->implode('; ').')'));
+            }
+
+            $supplier = $matches->first();
             $this->line(sprintf('• Fornecedor: já cadastrado %s (id %d)', $supplier->name, $supplier->id));
 
             return $supplier;
@@ -362,10 +405,15 @@ class ImportQuotationProcessCommand extends Command
                 'currency_code' => $this->data['currency_code'],
             ]);
 
+            $this->attachPhoto($product, $line);
             $products[$model] = $product;
         }
 
         $this->line(sprintf('• Produtos%s: %d criado(s), %d já existia(m)', $brand ? " {$brand}" : '', $created, count($products) - $created));
+
+        if ($this->photosAttached > 0) {
+            $this->line("• Fotos: {$this->photosAttached} anexada(s)");
+        }
 
         return $products;
     }
@@ -415,6 +463,8 @@ class ImportQuotationProcessCommand extends Command
 
             if ($this->revise()) {
                 $this->reviseItems($pi, $payee, $products);
+            } else {
+                $this->processUnchanged = true;
             }
 
             return $pi->fresh();
@@ -557,7 +607,7 @@ class ImportQuotationProcessCommand extends Command
         $hasChanges = $referenceChanged || collect($plan)->contains(fn ($step) => $step['item'] === null || $step['item']->isDirty());
 
         if (! $hasChanges) {
-            $this->revisionUnchanged = true;
+            $this->processUnchanged = true;
             $this->line('• PI: revisão sem diferenças — nada a alterar');
 
             return;
@@ -607,6 +657,59 @@ class ImportQuotationProcessCommand extends Command
         $this->line("• PI: revisão — {$changed} linha(s) alterada(s), {$created} incluída(s)");
     }
 
+    private function photoPath(array $line): string
+    {
+        return $this->baseDir.'/'.ltrim((string) $line['photo'], '/');
+    }
+
+    /** Anexa a foto da linha ao produto sem imagem (galeria primária + avatar se vazio). */
+    private function attachPhoto(Product $product, array $line): void
+    {
+        if (blank($line['photo'] ?? null) || $product->images()->exists()) {
+            return;
+        }
+
+        $source = $this->photoPath($line);
+        $ext = strtolower(pathinfo($source, PATHINFO_EXTENSION) ?: 'jpg');
+        $stored = "product-images/{$product->id}/".Str::uuid()->toString().'.'.$ext;
+
+        Storage::disk('public')->put($stored, (string) file_get_contents($source));
+        $this->storedPhotos[] = $stored;
+
+        ProductImage::create([
+            'product_id' => $product->id,
+            'disk' => 'public',
+            'path' => $stored,
+            'sort_order' => 0,
+            'is_primary' => true,
+            'original_name' => basename($source),
+            'size' => Storage::disk('public')->size($stored),
+        ]);
+
+        if (blank($product->avatar)) {
+            $product->update(['avatar' => $stored]);
+        }
+
+        $this->photosAttached++;
+    }
+
+    private function deleteStoredPhotos(): void
+    {
+        $disk = Storage::disk('public');
+
+        foreach ($this->storedPhotos as $stored) {
+            $disk->delete($stored);
+
+            // A pasta product-images/{id} foi criada pelo put; some se ficou vazia.
+            $dir = dirname($stored);
+            if ($disk->files($dir) === [] && $disk->directories($dir) === []) {
+                $disk->deleteDirectory($dir);
+            }
+        }
+
+        $this->storedPhotos = [];
+    }
+
     /** Comissão separada sobre o total dos itens, cobrada do cliente (padrão "5% comission"). */
     private function addCommission(User $user, ProformaInvoice $pi): void
     {
@@ -642,6 +745,8 @@ class ImportQuotationProcessCommand extends Command
             return;
         }
 
+        $this->processUnchanged = false;
+
         app(TransitionStatusAction::class)->execute(
             $pi,
             ProformaInvoiceStatus::CONFIRMED,
@@ -665,7 +770,7 @@ class ImportQuotationProcessCommand extends Command
             ->where('supplier_company_id', $supplier->id)
             ->first();
 
-        if ($existing && $this->revise() && ! $this->revisionUnchanged) {
+        if ($existing && $this->revise() && ! $this->processUnchanged) {
             if (! in_array($existing->status, [PurchaseOrderStatus::DRAFT, PurchaseOrderStatus::SENT], true)) {
                 throw new \RuntimeException("Revisão: PO {$existing->reference} em {$existing->status->value} não sincroniza pelo comando.");
             }
@@ -710,6 +815,7 @@ class ImportQuotationProcessCommand extends Command
         }
 
         $this->line("• PO: criada {$po->reference} ({$po->currency_code})");
+        $this->processUnchanged = false;
 
         return $po;
     }

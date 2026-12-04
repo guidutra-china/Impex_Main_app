@@ -6,6 +6,7 @@ use App\Domain\Catalog\Actions\GenerateProductSkuAction;
 use App\Domain\Catalog\Models\Category;
 use App\Domain\Catalog\Models\CompanyProduct;
 use App\Domain\Catalog\Models\Product;
+use App\Domain\Catalog\Models\ProductImage;
 use App\Domain\CRM\Models\Company;
 use App\Domain\CRM\Models\Contact;
 use App\Domain\Financial\Models\PaymentScheduleItem;
@@ -21,6 +22,7 @@ use App\Domain\Settings\Models\PaymentTerm;
 use App\Domain\Settings\Models\PaymentTermStage;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class ImportQuotationProcessCommandTest extends TestCase
@@ -323,5 +325,108 @@ class ImportQuotationProcessCommandTest extends TestCase
         $this->artisan('processes:import-quotation', ['file' => $this->writeRevision(), '--apply' => true])->assertFailed();
 
         $this->assertSame(0, ProformaInvoice::count());
+    }
+
+    /** JSON base com foto na linha GE25KRRB; a foto fica numa pasta ao lado do JSON. */
+    private function writeWithPhoto(): string
+    {
+        $data = json_decode(file_get_contents($this->file), true);
+        $dir = sys_get_temp_dir().'/quote-photos-'.uniqid();
+        mkdir($dir);
+        file_put_contents($dir.'/GE25KRRB.jpg', 'fake-jpeg-bytes');
+        $data['lines'][1]['photo'] = basename($dir).'/GE25KRRB.jpg';
+
+        $path = sys_get_temp_dir().'/'.uniqid('quote').'.json';
+        file_put_contents($path, json_encode($data));
+
+        return $path;
+    }
+
+    public function test_photo_is_attached_to_product_without_image(): void
+    {
+        Storage::fake('public');
+
+        $this->artisan('processes:import-quotation', ['file' => $this->writeWithPhoto(), '--apply' => true])
+            ->expectsOutputToContain('Fotos: 1 anexada(s)')
+            ->assertSuccessful();
+
+        $product = Product::where('model_number', 'GE25KRRB')->firstOrFail();
+        $image = $product->images()->sole();
+        $this->assertTrue($image->is_primary);
+        $this->assertSame('GE25KRRB.jpg', $image->original_name);
+        $this->assertSame($image->path, $product->fresh()->avatar);
+        Storage::disk('public')->assertExists($image->path);
+        $this->assertSame(0, Product::where('model_number', 'G1200')->firstOrFail()->images()->count());
+    }
+
+    public function test_photo_skips_product_that_already_has_an_image(): void
+    {
+        Storage::fake('public');
+        $product = Product::create(['name' => 'Bearing GE25KRRB PEER', 'category_id' => Category::first()->id, 'brand' => 'PEER', 'model_number' => 'GE25KRRB', 'status' => 'active']);
+        ProductImage::create(['product_id' => $product->id, 'disk' => 'public', 'path' => 'product-images/existing.jpg', 'sort_order' => 0, 'is_primary' => true]);
+
+        $this->artisan('processes:import-quotation', ['file' => $this->writeWithPhoto(), '--apply' => true])->assertSuccessful();
+
+        $this->assertSame(['product-images/existing.jpg'], $product->images()->pluck('path')->all());
+    }
+
+    public function test_dry_run_leaves_no_photo_files(): void
+    {
+        Storage::fake('public');
+
+        $this->artisan('processes:import-quotation', ['file' => $this->writeWithPhoto()])->assertSuccessful();
+
+        $this->assertSame(0, ProductImage::count());
+        $this->assertSame([], Storage::disk('public')->allFiles());
+        $this->assertSame([], Storage::disk('public')->directories('product-images'));
+    }
+
+    public function test_rerun_attaches_photo_without_touching_schedules(): void
+    {
+        Storage::fake('public');
+        $this->artisan('processes:import-quotation', ['file' => $this->file, '--apply' => true])->assertSuccessful();
+        $pi = ProformaInvoice::firstOrFail();
+        $scheduleIds = PaymentScheduleItem::orderBy('id')->pluck('id')->all();
+        $transitions = StateTransition::count();
+
+        $this->artisan('processes:import-quotation', ['file' => $this->writeWithPhoto(), '--apply' => true])->assertSuccessful();
+
+        // Regenerar apagaria as parcelas e o override do depósito.
+        $this->assertSame($scheduleIds, PaymentScheduleItem::orderBy('id')->pluck('id')->all());
+        $this->assertNotNull(PaymentScheduleItem::where('payable_type', ProformaInvoice::class)->where('payable_id', $pi->id)
+            ->where('percentage', 30)->value('overridden_at'));
+        $this->assertSame($transitions, StateTransition::count());
+        $this->assertSame(1, Product::where('model_number', 'GE25KRRB')->firstOrFail()->images()->count());
+    }
+
+    public function test_missing_photo_aborts_before_writing(): void
+    {
+        $data = json_decode(file_get_contents($this->file), true);
+        $data['lines'][0]['photo'] = 'nao-existe/G1200.jpg';
+        file_put_contents($this->file, json_encode($data));
+
+        $this->artisan('processes:import-quotation', ['file' => $this->file, '--apply' => true])->assertFailed();
+
+        $this->assertSame(0, ProformaInvoice::count());
+        $this->assertSame(0, Product::count());
+    }
+
+    public function test_supplier_match_name_requires_exactly_one_company(): void
+    {
+        $data = json_decode(file_get_contents($this->file), true);
+        $data['supplier'] = ['match_name' => 'Rongchang Anda', 'name' => 'Rongchang'];
+        file_put_contents($this->file, json_encode($data));
+
+        // Nenhuma empresa: aborta sem gravar.
+        $this->artisan('processes:import-quotation', ['file' => $this->file, '--apply' => true])->assertFailed();
+        $this->assertSame(0, ProformaInvoice::count());
+
+        $factory = Company::factory()->create(['name' => 'Qingdao Rongchang Anda Machinery (Harvester Slats)']);
+        $this->artisan('processes:import-quotation', ['file' => $this->file, '--apply' => true])->assertSuccessful();
+        $this->assertSame($factory->id, PurchaseOrder::firstOrFail()->supplier_company_id);
+
+        // Duas empresas casando: aborta (nunca escolhe uma por conta própria).
+        Company::factory()->create(['name' => 'Rongchang Anda Trading']);
+        $this->artisan('processes:import-quotation', ['file' => $this->file, '--apply' => true])->assertFailed();
     }
 }

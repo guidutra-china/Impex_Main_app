@@ -1,0 +1,68 @@
+{
+    "source": "Slats Buy price.xlsx (compra, RMB EXW) + Slats for Fabio (sell ) 12.4).xlsx (venda, USD EXW) — RongChang Anda",
+    "client_company_id": 3,
+    "client_contact_id": 6,
+    "client_reference": "Slats RongChang Anda (12.4)",
+    "description": "Slats — RongChang Anda (12.4)",
+    "currency_code": "USD",
+    "cost_currency_code": "CNY",
+    "fx_rate_cny_per_usd": 6.5,
+    "embedded_commission": 0.05,
+    "incoterm": "EXW",
+    "payment_term_id": 2,
+    "category_id": 23,
+    "brand": null,
+    "supplier": {
+        "match_name": "Rongchang Anda",
+        "name": "Qingdao Rongchang Anda Machinery"
+    },
+    "lines": [
+        {
+            "model": "HXE754398",
+            "client_code": "HXE754398",
+            "supplier_code": "4398",
+            "qty": 1000,
+            "cost_rmb": 17,
+            "sale_usd_sheet": 2.746153846153846,
+            "note": "MOQ 1000 pcs",
+            "supplier_note": "Item de fábrica 4398; MOQ 1000",
+            "name": "Slat HXE754398",
+            "photo": "marangatu-slats-rongchang-2026-12-04/HXE754398.jpg"
+        },
+        {
+            "model": "CQ38620",
+            "client_code": "CQ38620",
+            "supplier_code": "8620",
+            "qty": 1000,
+            "cost_rmb": 21,
+            "sale_usd_sheet": 3.3923076923076922,
+            "note": "MOQ 1000 pcs",
+            "supplier_note": "Item de fábrica 8620; MOQ 1000",
+            "photo": "marangatu-slats-rongchang-2026-12-04/CQ38620.jpg"
+        },
+        {
+            "model": "87632187",
+            "client_code": "87632187",
+            "supplier_code": "2187",
+            "qty": 1000,
+            "cost_rmb": 22.5,
+            "sale_usd_sheet": 3.6346153846153846,
+            "note": "MOQ 1000 pcs",
+            "supplier_note": "Item de fábrica 2187; MOQ 1000",
+            "name": "Slat 87632187",
+            "photo": "marangatu-slats-rongchang-2026-12-04/87632187.jpg"
+        },
+        {
+            "model": "84222922",
+            "client_code": "84222922",
+            "supplier_code": "2922",
+            "qty": 1000,
+            "cost_rmb": 15,
+            "sale_usd_sheet": 2.4230769230769234,
+            "note": "MOQ 1000 pcs",
+            "supplier_note": "Item de fábrica 2922; MOQ 1000",
+            "name": "Slat 84222922",
+            "photo": "marangatu-slats-rongchang-2026-12-04/84222922.jpg"
+        }
+    ]
+}
