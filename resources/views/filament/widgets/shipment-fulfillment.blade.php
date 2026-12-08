@@ -193,9 +193,16 @@
                                     @if (!empty($item['shipment_refs']) || !empty($item['in_shipment_refs']))
                                         <div class="flex flex-wrap gap-1">
                                             @foreach ($item['shipment_refs'] as $ref)
-                                                <span class="inline-flex items-center rounded px-1.5 py-0.5 text-[0.6rem] font-semibold bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300">
-                                                    {{ $ref }}
-                                                </span>
+                                                {{-- shipment_links é opcional: só o widget que sabe montar a URL preenche. --}}
+                                                @if ($url = $item['shipment_links'][$ref] ?? null)
+                                                    <a href="{{ $url }}" class="inline-flex items-center rounded px-1.5 py-0.5 text-[0.6rem] font-semibold bg-primary-50 text-primary-700 underline decoration-primary-300 underline-offset-2 hover:bg-primary-100 dark:bg-primary-500/10 dark:text-primary-300 dark:hover:bg-primary-500/20">
+                                                        {{ $ref }}
+                                                    </a>
+                                                @else
+                                                    <span class="inline-flex items-center rounded px-1.5 py-0.5 text-[0.6rem] font-semibold bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300">
+                                                        {{ $ref }}
+                                                    </span>
+                                                @endif
                                             @endforeach
                                             @foreach ($item['in_shipment_refs'] ?? [] as $ref)
                                                 <span class="inline-flex items-center rounded border border-dashed border-info-300 px-1.5 py-0.5 text-[0.6rem] font-semibold text-info-700 dark:border-info-500/40 dark:text-info-300">

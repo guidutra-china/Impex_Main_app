@@ -3,7 +3,10 @@
 namespace App\Filament\Portal\Resources\ProformaInvoiceResource\Widgets;
 
 use App\Domain\Logistics\Enums\ShipmentStatus;
+use App\Domain\Logistics\Models\Shipment;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
+use App\Filament\Portal\Resources\ShipmentResource;
+use Filament\Facades\Filament;
 use Filament\Widgets\Widget;
 use Illuminate\Database\Eloquent\Model;
 
@@ -72,6 +75,12 @@ class PortalShipmentFulfillmentWidget extends Widget
                 'remaining' => $remaining,
                 'status' => $status,
                 'shipment_refs' => $refs,
+                'shipment_links' => $activeShipmentItems
+                    ->pluck('shipment')
+                    ->unique('id')
+                    ->mapWithKeys(fn (Shipment $shipment) => [$shipment->reference => $this->shipmentUrl($shipment)])
+                    ->filter()
+                    ->all(),
             ];
         })->all();
 
@@ -129,6 +138,25 @@ class PortalShipmentFulfillmentWidget extends Widget
             'showFinalizationStatus' => false,
             'pendingItemsCount' => $pendingCount,
         ];
+    }
+
+    /**
+     * Link para a remessa no Portal, só quando o usuário consegue abri-la:
+     * permissão de ver remessas e remessa da própria empresa (a página é
+     * restrita ao tenant, então qualquer outra daria 404). Sem isso a
+     * referência segue aparecendo como texto.
+     */
+    private function shipmentUrl(Shipment $shipment): ?string
+    {
+        $tenant = Filament::getTenant();
+
+        if (! $tenant
+            || (int) $shipment->company_id !== (int) $tenant->getKey()
+            || ! ShipmentResource::canAccess()) {
+            return null;
+        }
+
+        return ShipmentResource::getUrl('view', ['record' => $shipment], panel: 'portal', tenant: $tenant);
     }
 
     private function emptyState(): array
