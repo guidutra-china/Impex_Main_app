@@ -4,12 +4,17 @@ namespace Tests\Feature\Financial;
 
 use App\Domain\CRM\Models\Company;
 use App\Domain\Financial\Actions\CreatePoDiscountAction;
+use App\Domain\Financial\Actions\GeneratePaymentScheduleAction;
 use App\Domain\Financial\Enums\AdditionalCostType;
 use App\Domain\Financial\Enums\BillableTo;
 use App\Domain\Financial\Models\AdditionalCost;
 use App\Domain\Financial\Models\PaymentScheduleItem;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
 use App\Domain\PurchaseOrders\Models\PurchaseOrder;
+use App\Domain\PurchaseOrders\Models\PurchaseOrderItem;
+use App\Domain\Settings\Enums\CalculationBase;
+use App\Domain\Settings\Models\PaymentTerm;
+use App\Domain\Settings\Models\PaymentTermStage;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -96,5 +101,34 @@ class CreatePoDiscountActionTest extends TestCase
         $psi = $this->creditPsiFor($cost);
         $this->assertSame(PurchaseOrder::class, $psi->payable_type);
         $this->assertSame($this->poB->id, $psi->payable_id, 'Crédito ancora na PO do fornecedor do custo.');
+    }
+
+    public function test_generate_creates_base_installments_when_po_already_has_discount_credit(): void
+    {
+        // Caso PO-2026-00108: desconto lançado antes de definir a condição de pagamento.
+        // O crédito do desconto não pode contar como "cronograma já existe".
+        PurchaseOrderItem::create([
+            'purchase_order_id' => $this->poA->id, 'description' => 'Item',
+            'quantity' => 100, 'unit' => 'pcs', 'unit_cost' => 1_000_000, // 100 × 100,00 = 10.000,00
+        ]);
+        app(CreatePoDiscountAction::class)->execute($this->poA, 2_000_000, 'Desconto 2%', 2.0);
+
+        $term = PaymentTerm::create(['name' => '30/70', 'is_active' => true]);
+        PaymentTermStage::create(['payment_term_id' => $term->id, 'sort_order' => 1, 'percentage' => 30, 'days' => 0, 'calculation_base' => CalculationBase::ORDER_DATE]);
+        PaymentTermStage::create(['payment_term_id' => $term->id, 'sort_order' => 2, 'percentage' => 70, 'days' => 0, 'calculation_base' => CalculationBase::BEFORE_SHIPMENT]);
+        $this->poA->update(['payment_term_id' => $term->id]);
+
+        $created = app(GeneratePaymentScheduleAction::class)->execute($this->poA->fresh());
+
+        $this->assertSame(2, $created);
+        $items = PaymentScheduleItem::where('payable_type', PurchaseOrder::class)
+            ->where('payable_id', $this->poA->id)->get();
+        $base = $items->where('is_credit', false)->sortBy('sort_order')->values();
+        $this->assertSame([30_000_000, 70_000_000], $base->pluck('amount')->map(fn ($a) => (int) $a)->all());
+        $this->assertCount(1, $items->where('is_credit', true), 'Crédito do desconto preservado, sem duplicar.');
+        $this->assertSame(2_000_000, (int) $items->firstWhere('is_credit', true)->amount);
+
+        // Segunda chamada continua idempotente.
+        $this->assertSame(0, app(GeneratePaymentScheduleAction::class)->execute($this->poA->fresh()));
     }
 }

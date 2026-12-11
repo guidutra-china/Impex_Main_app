@@ -33,8 +33,13 @@ class GeneratePaymentScheduleAction
             return 0;
         }
 
+        // Só parcelas da condição de pagamento contam como "cronograma já existe".
+        // Itens com origem (crédito de desconto, custos adicionais, DN/CN) podem
+        // nascer antes da condição — ex.: desconto lançado na PO antes de definir
+        // o 30/70 — e não podem bloquear a geração das parcelas base.
         $existingCount = PaymentScheduleItem::where('payable_type', get_class($payable))
             ->where('payable_id', $payable->getKey())
+            ->whereNull('source_type')
             ->count();
 
         if ($existingCount > 0) {
