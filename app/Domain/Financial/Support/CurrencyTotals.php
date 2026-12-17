@@ -7,7 +7,7 @@ use Illuminate\Support\Collection;
 
 /**
  * Per-currency totals for schedule items. Items only need `currency_code`
- * and `remaining_amount`, so both Eloquent models and plain objects work.
+ * and the summed attribute, so both Eloquent models and plain objects work.
  */
 final class CurrencyTotals
 {
@@ -15,11 +15,11 @@ final class CurrencyTotals
      * @param  Collection<int, object>  $items
      * @return Collection<string, int>
      */
-    public static function byCurrency(Collection $items): Collection
+    public static function byCurrency(Collection $items, string $attribute = 'remaining_amount'): Collection
     {
         return $items
             ->groupBy('currency_code')
-            ->map(fn (Collection $group) => (int) $group->sum(fn (object $item) => $item->remaining_amount))
+            ->map(fn (Collection $group) => (int) $group->sum(fn (object $item) => $item->{$attribute}))
             ->filter(fn (int $total) => $total > 0);
     }
 

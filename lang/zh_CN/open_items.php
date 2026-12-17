@@ -13,6 +13,7 @@ return [
     ],
     'register_payment' => '登记付款',
     'mixed_company' => '请选择同一公司的条目来登记付款。',
+    'items' => '未结清款项',
     'totals' => [
         'open' => '未结清总额',
         'overdue' => '逾期总额',

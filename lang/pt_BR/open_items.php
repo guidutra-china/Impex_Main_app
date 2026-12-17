@@ -13,6 +13,7 @@ return [
     ],
     'register_payment' => 'Registrar pagamento',
     'mixed_company' => 'Selecione itens de uma única empresa para registrar o pagamento.',
+    'items' => 'itens em aberto',
     'totals' => [
         'open' => 'Total em aberto',
         'overdue' => 'Total vencido',

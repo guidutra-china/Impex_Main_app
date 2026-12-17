@@ -13,6 +13,7 @@ return [
     ],
     'register_payment' => 'Register payment',
     'mixed_company' => 'Select items from a single company to register the payment.',
+    'items' => 'open items',
     'totals' => [
         'open' => 'Total open',
         'overdue' => 'Total overdue',

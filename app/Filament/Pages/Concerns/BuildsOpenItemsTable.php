@@ -8,6 +8,8 @@ use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Financial\Models\DebitNote;
 use App\Domain\Financial\Models\PaymentScheduleItem;
 use App\Domain\Financial\Queries\OpenScheduleItemsQuery;
+use App\Domain\Financial\Support\CurrencyTotals;
+use App\Domain\Financial\Support\OpenItemsSnapshot;
 use App\Domain\Infrastructure\Support\Money;
 use App\Domain\Logistics\Models\Shipment;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
@@ -19,11 +21,14 @@ use App\Filament\Support\PayableResourceUrl;
 use Carbon\CarbonImmutable;
 use Filament\Actions\BulkAction;
 use Filament\Notifications\Notification;
+use Filament\Tables\Columns\Summarizers\Summarizer;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\HtmlString;
 
 /**
  * Shared table for the admin AR/AP open-item worklists. INBOUND renders the
@@ -59,8 +64,12 @@ trait BuildsOpenItemsTable
             ? OpenScheduleItemsQuery::receivables()
             : OpenScheduleItemsQuery::payables();
 
+        $isPayable = $direction === PaymentDirection::OUTBOUND;
+
         return $table
             ->query($query)
+            // Só onde há rodapé: é o nome que aparece em "Todos os …".
+            ->pluralModelLabel($isPayable ? __('open_items.items') : null)
             ->columns([
                 TextColumn::make('counterparty')
                     ->label(__('forms.labels.client_supplier'))
@@ -123,7 +132,8 @@ trait BuildsOpenItemsTable
                     ->label(__('forms.labels.amount'))
                     ->formatStateUsing(fn ($state) => Money::formatDisplay($state))
                     ->alignEnd()
-                    ->sortable(),
+                    ->sortable()
+                    ->summarize($isPayable ? [static::payablesTotal('amount')] : []),
                 TextColumn::make('paid_amount')
                     ->label(__('forms.labels.paid_amount'))
                     ->state(fn (PaymentScheduleItem $record) => $record->paid_amount)
@@ -135,7 +145,8 @@ trait BuildsOpenItemsTable
                     ->state(fn (PaymentScheduleItem $record) => $record->remaining_amount)
                     ->formatStateUsing(fn ($state) => Money::formatDisplay((int) $state))
                     ->color(fn ($state) => ((int) $state) > 0 ? 'warning' : 'success')
-                    ->alignEnd(),
+                    ->alignEnd()
+                    ->summarize($isPayable ? [static::payablesTotal('remaining_amount')] : []),
                 TextColumn::make('currency_code')
                     ->label(__('forms.labels.currency'))
                     ->sortable(),
@@ -239,6 +250,28 @@ trait BuildsOpenItemsTable
                         return redirect()->to($url);
                     }),
             ]);
+    }
+
+    /**
+     * Soma no rodapé da coluna, uma linha por moeda: USD e CNY nunca se misturam.
+     * O saldo é calculado no model (pagamentos e créditos) e não existe no
+     * banco, por isso a soma lê o snapshot, carregado uma vez por requisição.
+     */
+    protected static function payablesTotal(string $attribute): Summarizer
+    {
+        return Summarizer::make()
+            ->label(__('forms.labels.total'))
+            ->using(function (QueryBuilder $query) use ($attribute): HtmlString {
+                $totals = CurrencyTotals::byCurrency(
+                    app(OpenItemsSnapshot::class)->payables()->only($query->pluck('id')->all()),
+                    $attribute,
+                );
+
+                return new HtmlString($totals->isEmpty() ? '—' : $totals
+                    ->sortKeysDesc()
+                    ->map(fn (int $total, string $currency) => '<span style="white-space: nowrap">'.e($currency.' '.Money::formatDisplay($total)).'</span>')
+                    ->implode('<br>'));
+            });
     }
 
     /**

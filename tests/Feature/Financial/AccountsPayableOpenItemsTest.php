@@ -4,8 +4,12 @@ namespace Tests\Feature\Financial;
 
 use App\Domain\CRM\Models\Company;
 use App\Domain\Financial\Enums\BillableTo;
+use App\Domain\Financial\Enums\PaymentDirection;
 use App\Domain\Financial\Enums\PaymentScheduleStatus;
+use App\Domain\Financial\Enums\PaymentStatus;
 use App\Domain\Financial\Models\AdditionalCost;
+use App\Domain\Financial\Models\Payment;
+use App\Domain\Financial\Models\PaymentAllocation;
 use App\Domain\Financial\Models\PaymentScheduleItem;
 use App\Domain\Financial\Queries\OpenScheduleItemsQuery;
 use App\Domain\Logistics\Enums\ShipmentStatus;
@@ -346,6 +350,47 @@ class AccountsPayableOpenItemsTest extends TestCase
         Livewire::test(AccountsPayableTotalsWidget::class, ['tableSearch' => 'Globex'])
             ->assertSee('USD 200.00')
             ->assertDontSee('USD 500.00');
+    }
+
+    /** Rodapé das colunas: soma por moeda, descontando pagamentos no saldo. */
+    public function test_amount_and_remaining_columns_are_summed_by_currency(): void
+    {
+        $this->adminActing();
+
+        $acme = Company::factory()->create(['name' => 'Acme Industrial']);
+        $globex = Company::factory()->create(['name' => 'Globex Manufacturing']);
+        $paid = $this->openPoItem($this->supplierPo($acme), 3_000_000);
+        $this->openPoItem($this->supplierPo($acme), 2_000_000);
+        $this->openPoItem($this->supplierPo($globex), 7_000_000)->update(['currency_code' => 'CNY']);
+
+        $payment = Payment::create([
+            'direction' => PaymentDirection::OUTBOUND,
+            'company_id' => $acme->id,
+            'amount' => 1_000_000,
+            'currency_code' => 'USD',
+            'payment_date' => '2026-07-01',
+            'status' => PaymentStatus::APPROVED,
+        ]);
+        PaymentAllocation::create([
+            'payment_id' => $payment->id,
+            'payment_schedule_item_id' => $paid->id,
+            'allocated_amount' => 1_000_000,
+            'exchange_rate' => 1,
+            'allocated_amount_in_document_currency' => 1_000_000,
+        ]);
+
+        $amounts = fn ($page, string $column): string => strip_tags(str_replace('<br>', ' | ', (string) $page->instance()
+            ->getTable()->getColumn($column)->getSummarizers()[0]
+            ->query($page->instance()->getAllTableSummaryQuery())->getState()));
+
+        $page = Livewire::test(AccountsPayableOpenItems::class)
+            ->assertSee('USD 500.00')
+            ->assertSee('USD 400.00');
+        $this->assertSame('USD 500.00 | CNY 700.00', $amounts($page, 'amount'));
+        $this->assertSame('USD 400.00 | CNY 700.00', $amounts($page, 'remaining_amount'));
+
+        $page->filterTable('counterparty', $globex->id)->assertSee('CNY 700.00')->assertDontSee('USD 400.00');
+        $this->assertSame('CNY 700.00', $amounts($page, 'remaining_amount'));
     }
 
     public function test_bulk_action_same_supplier_redirects_to_create(): void
