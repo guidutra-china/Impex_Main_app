@@ -185,21 +185,33 @@ class PaymentScheduleItem extends Model
 
     // --- Counterparty resolution ---
 
+    public function isForwarderPayable(): bool
+    {
+        return str_contains((string) $this->notes, self::FORWARDER_PAYABLE_TAG);
+    }
+
     /**
      * The company on the other side of this schedule item, resolved with the
      * payment direction in mind:
-     *  - OUTBOUND (we pay): a supplier additional-cost lives under a Shipment
-     *    payable, but the party we pay is the cost's supplier; PO → supplier;
+     *  - OUTBOUND (we pay): an additional-cost lives under a Shipment payable,
+     *    but the party we pay is the one named by the cost — the forwarder on
+     *    [forwarder-payable] rows, the supplier otherwise; PO → supplier;
      *    supplier DebitNote → its company.
      *  - INBOUND (we receive): PI / client DebitNote / Shipment client cost all
      *    resolve to the document's client company.
      */
     public function counterpartyCompanyId(PaymentDirection $direction): ?int
     {
-        if ($direction === PaymentDirection::OUTBOUND
-            && $this->source instanceof AdditionalCost
-            && $this->source->supplier_company_id) {
-            return (int) $this->source->supplier_company_id;
+        if ($direction === PaymentDirection::OUTBOUND && $this->source instanceof AdditionalCost) {
+            // Um mesmo custo pode ter as duas pernas (frete ao forwarder e
+            // "outros" ao fornecedor): é a tag da parcela que diz qual é.
+            $costPartyId = $this->isForwarderPayable()
+                ? $this->source->forwarder_company_id
+                : $this->source->supplier_company_id;
+
+            if ($costPartyId) {
+                return (int) $costPartyId;
+            }
         }
 
         $payable = $this->payable;
@@ -216,10 +228,14 @@ class PaymentScheduleItem extends Model
 
     public function counterpartyName(PaymentDirection $direction): ?string
     {
-        if ($direction === PaymentDirection::OUTBOUND
-            && $this->source instanceof AdditionalCost
-            && $this->source->supplier_company_id) {
-            return $this->source->supplierCompany?->name;
+        if ($direction === PaymentDirection::OUTBOUND && $this->source instanceof AdditionalCost) {
+            if ($this->isForwarderPayable()) {
+                if ($this->source->forwarder_company_id) {
+                    return $this->source->forwarderCompany?->name;
+                }
+            } elseif ($this->source->supplier_company_id) {
+                return $this->source->supplierCompany?->name;
+            }
         }
 
         $payable = $this->payable;

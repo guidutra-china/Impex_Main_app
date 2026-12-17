@@ -2,6 +2,7 @@
 
 namespace App\Filament\Pages\Concerns;
 
+use App\Domain\CRM\Models\Company;
 use App\Domain\Financial\Enums\PaymentDirection;
 use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Financial\Models\DebitNote;
@@ -27,7 +28,7 @@ use Illuminate\Support\Collection;
 /**
  * Shared table for the admin AR/AP open-item worklists. INBOUND renders the
  * receivable side (clients owe Impex), OUTBOUND the payable side (Impex owes
- * suppliers). Aging is computed per row from due_date vs. today.
+ * suppliers and forwarders). Aging is computed per row from due_date vs. today.
  */
 trait BuildsOpenItemsTable
 {
@@ -67,7 +68,20 @@ trait BuildsOpenItemsTable
                     // O parâmetro PRECISA se chamar $query: o Filament injeta por
                     // nome, e um nome diferente faz o container montar um Builder
                     // sem model (erro newQueryWithoutRelationships() on null).
-                    ->searchable(query: function (Builder $query, string $search) {
+                    ->searchable(query: function (Builder $query, string $search) use ($direction) {
+                        // A pagar, a coluna mostra quem recebe (fornecedor ou
+                        // forwarder do custo), não o cliente do embarque: a
+                        // busca segue a mesma regra do filtro.
+                        if ($direction === PaymentDirection::OUTBOUND) {
+                            OpenScheduleItemsQuery::filterByCounterparty(
+                                $query,
+                                Company::query()->where('name', 'like', "%{$search}%")->pluck('id')->all(),
+                                $direction,
+                            );
+
+                            return;
+                        }
+
                         $query->where(function (Builder $inner) use ($search) {
                             $inner->whereHasMorph('payable', [ProformaInvoice::class, Shipment::class, DebitNote::class], function ($pq) use ($search) {
                                 $pq->whereHas('company', fn ($c) => $c->where('name', 'like', "%{$search}%"));

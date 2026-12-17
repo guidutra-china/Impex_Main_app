@@ -29,7 +29,7 @@ class OpenFinancialItemsTool implements AssistantTool
     public function description(): string
     {
         return 'Lista títulos financeiros em aberto. Use quando o usuário perguntar sobre contas '
-            .'a receber (de clientes) ou a pagar (a fornecedores), valores em aberto ou vencimentos. '
+            .'a receber (de clientes) ou a pagar (a fornecedores e forwarders), valores em aberto ou vencimentos. '
             .'O parâmetro "tipo" é obrigatório: "receber" (recebíveis) ou "pagar" (pagáveis). '
             .'Retorna totais por moeda, contagem de títulos e vencidos, e os 20 mais próximos do vencimento.';
     }
@@ -42,7 +42,7 @@ class OpenFinancialItemsTool implements AssistantTool
                 'tipo' => [
                     'type' => 'string',
                     'enum' => ['receber', 'pagar'],
-                    'description' => 'receber = recebíveis (clientes); pagar = pagáveis (fornecedores).',
+                    'description' => 'receber = recebíveis (clientes); pagar = pagáveis (fornecedores e forwarders).',
                 ],
             ],
             'required' => ['tipo'],

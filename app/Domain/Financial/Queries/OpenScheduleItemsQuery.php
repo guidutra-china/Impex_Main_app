@@ -28,7 +28,7 @@ use Illuminate\Database\Eloquent\Builder;
  * "Open" = PENDING/DUE/OVERDUE and not a credit line. Shipment mirror rows are
  * excluded naturally because they never enter through these payable/source
  * types; forwarder- and supplier-payable rows are excluded on the receivable
- * side via the side-tag scopes.
+ * side via the side-tag scopes, and both belong to the payable side.
  */
 final class OpenScheduleItemsQuery
 {
@@ -79,8 +79,10 @@ final class OpenScheduleItemsQuery
     }
 
     /**
-     * What Impex owes suppliers (payables): PO installments, supplier Debit
-     * Notes, and supplier-payable cost rows (tag [supplier-payable]).
+     * What Impex owes suppliers and forwarders (payables): PO installments,
+     * supplier Debit Notes, and the payable legs of additional costs — freight
+     * owed to the forwarder ([forwarder-payable]) and other costs owed to a
+     * supplier ([supplier-payable]).
      */
     public static function payables(): Builder
     {
@@ -102,44 +104,64 @@ final class OpenScheduleItemsQuery
 
                 $q->orWhere(function ($q2) {
                     $q2->where('source_type', AdditionalCost::class)
-                        ->where('notes', 'LIKE', '%'.PaymentScheduleItem::SUPPLIER_PAYABLE_TAG.'%');
+                        ->where(fn ($q3) => $q3
+                            ->withSideTag(PaymentScheduleItem::SUPPLIER_PAYABLE_TAG)
+                            ->orWhere(fn ($q4) => $q4->withSideTag(PaymentScheduleItem::FORWARDER_PAYABLE_TAG)));
                 });
             });
     }
 
     /**
-     * Narrow an open-items query to a single counterparty. Mirrors
-     * PaymentScheduleItem::counterpartyCompanyId(): on the payable side the
-     * supplier named by a [supplier-payable] cost wins over the document
-     * owner, which is why the cost branch is matched separately.
+     * Narrow an open-items query to one counterparty (or to any of several).
+     * Mirrors PaymentScheduleItem::counterpartyCompanyId(): on the payable side
+     * the party named by the cost wins over the document owner — the forwarder
+     * on [forwarder-payable] rows, the supplier otherwise — which is why the
+     * cost branches are matched separately.
+     *
+     * @param  int|array<int, int>  $companyId
      */
-    public static function filterByCounterparty(Builder $query, int $companyId, PaymentDirection $direction): Builder
+    public static function filterByCounterparty(Builder $query, int|array $companyId, PaymentDirection $direction): Builder
     {
+        $companyIds = (array) $companyId;
+
         if ($direction === PaymentDirection::INBOUND) {
             return $query->whereHasMorph(
                 'payable',
                 [ProformaInvoice::class, Shipment::class, DebitNote::class],
-                fn ($q) => $q->where('company_id', $companyId),
+                fn ($q) => $q->whereIn('company_id', $companyIds),
             );
         }
 
-        return $query->where(function (Builder $q) use ($companyId) {
+        return $query->where(function (Builder $q) use ($companyIds) {
             $q->whereHasMorph(
                 'payable',
                 [PurchaseOrder::class],
-                fn ($pq) => $pq->where('supplier_company_id', $companyId),
+                fn ($pq) => $pq->whereIn('supplier_company_id', $companyIds),
             )
                 ->orWhereHasMorph(
                     'payable',
                     [DebitNote::class],
-                    fn ($pq) => $pq->where('company_id', $companyId),
+                    fn ($pq) => $pq->whereIn('company_id', $companyIds),
                 )
-                ->orWhere(function (Builder $q2) use ($companyId) {
+                ->orWhere(function (Builder $q2) use ($companyIds) {
                     $q2->where('source_type', AdditionalCost::class)
+                        ->where(fn ($q3) => $q3
+                            ->whereNull('notes')
+                            ->orWhere('notes', 'NOT LIKE', '%'.PaymentScheduleItem::FORWARDER_PAYABLE_TAG.'%'))
                         ->whereIn(
                             'source_id',
                             AdditionalCost::query()
-                                ->where('supplier_company_id', $companyId)
+                                ->whereIn('supplier_company_id', $companyIds)
+                                ->select('id'),
+                        );
+                })
+                ->orWhere(function (Builder $q2) use ($companyIds) {
+                    $q2->where('source_type', AdditionalCost::class)
+                        ->withSideTag(PaymentScheduleItem::FORWARDER_PAYABLE_TAG)
+                        ->whereIn(
+                            'source_id',
+                            AdditionalCost::query()
+                                ->whereIn('forwarder_company_id', $companyIds)
                                 ->select('id'),
                         );
                 });
@@ -154,8 +176,8 @@ final class OpenScheduleItemsQuery
      */
     public static function counterpartyOptions(PaymentDirection $direction): \Illuminate\Support\Collection
     {
-        // Outbound counterparties are suppliers AND forwarders: a forwarder-only
-        // company can carry a [supplier-payable] leg (see payables()).
+        // Outbound counterparties are suppliers AND forwarders: both carry
+        // payable legs of additional costs (see payables()).
         $roles = $direction === PaymentDirection::INBOUND
             ? [CompanyRole::CLIENT->value]
             : [CompanyRole::SUPPLIER->value, CompanyRole::FORWARDER->value];
