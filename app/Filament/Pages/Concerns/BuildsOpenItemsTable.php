@@ -64,12 +64,10 @@ trait BuildsOpenItemsTable
             ? OpenScheduleItemsQuery::receivables()
             : OpenScheduleItemsQuery::payables();
 
-        $isPayable = $direction === PaymentDirection::OUTBOUND;
-
         return $table
             ->query($query)
-            // Só onde há rodapé: é o nome que aparece em "Todos os …".
-            ->pluralModelLabel($isPayable ? __('open_items.items') : null)
+            // Nome que aparece no rodapé, em "Todos …".
+            ->pluralModelLabel(__('open_items.items'))
             ->columns([
                 TextColumn::make('counterparty')
                     ->label(__('forms.labels.client_supplier'))
@@ -133,7 +131,7 @@ trait BuildsOpenItemsTable
                     ->formatStateUsing(fn ($state) => Money::formatDisplay($state))
                     ->alignEnd()
                     ->sortable()
-                    ->summarize($isPayable ? [static::payablesTotal('amount')] : []),
+                    ->summarize(static::currencyTotal('amount', $direction)),
                 TextColumn::make('paid_amount')
                     ->label(__('forms.labels.paid_amount'))
                     ->state(fn (PaymentScheduleItem $record) => $record->paid_amount)
@@ -146,7 +144,7 @@ trait BuildsOpenItemsTable
                     ->formatStateUsing(fn ($state) => Money::formatDisplay((int) $state))
                     ->color(fn ($state) => ((int) $state) > 0 ? 'warning' : 'success')
                     ->alignEnd()
-                    ->summarize($isPayable ? [static::payablesTotal('remaining_amount')] : []),
+                    ->summarize(static::currencyTotal('remaining_amount', $direction)),
                 TextColumn::make('currency_code')
                     ->label(__('forms.labels.currency'))
                     ->sortable(),
@@ -257,15 +255,14 @@ trait BuildsOpenItemsTable
      * O saldo é calculado no model (pagamentos e créditos) e não existe no
      * banco, por isso a soma lê o snapshot, carregado uma vez por requisição.
      */
-    protected static function payablesTotal(string $attribute): Summarizer
+    protected static function currencyTotal(string $attribute, PaymentDirection $direction): Summarizer
     {
         return Summarizer::make()
             ->label(__('forms.labels.total'))
-            ->using(function (QueryBuilder $query) use ($attribute): HtmlString {
-                $totals = CurrencyTotals::byCurrency(
-                    app(OpenItemsSnapshot::class)->payables()->only($query->pluck('id')->all()),
-                    $attribute,
-                );
+            ->using(function (QueryBuilder $query) use ($attribute, $direction): HtmlString {
+                $snapshot = app(OpenItemsSnapshot::class);
+                $items = $direction === PaymentDirection::INBOUND ? $snapshot->receivables() : $snapshot->payables();
+                $totals = CurrencyTotals::byCurrency($items->only($query->pluck('id')->all()), $attribute);
 
                 return new HtmlString($totals->isEmpty() ? '—' : $totals
                     ->sortKeysDesc()
