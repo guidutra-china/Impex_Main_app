@@ -516,6 +516,80 @@ class SupplierPayableCostSideTest extends TestCase
         $this->assertCount(2, $outbound);
     }
 
+    /**
+     * Um embarque pode ter fretes de dois forwarders (ex.: marítimo + entrega
+     * local). O formulário escolhia as parcelas pelo embarque, então cada um
+     * via também o frete do outro — e o pagamento podia ser alocado na empresa
+     * errada. O mesmo valia para créditos do cliente lançados no embarque.
+     */
+    public function test_payment_form_never_mixes_two_forwarders_of_the_same_shipment(): void
+    {
+        $shipment = Shipment::create([
+            'reference' => 'SHP-TEST-042',
+            'company_id' => $this->client->id,
+            'issue_date' => '2026-08-20',
+            'status' => ShipmentStatus::IN_TRANSIT,
+            'currency_code' => 'USD',
+            'created_by' => null,
+        ]);
+
+        $freightOf = function (string $name) use ($shipment): array {
+            $forwarder = Company::create(['name' => $name, 'status' => 'active']);
+            $forwarder->companyRoles()->create(['role' => 'forwarder']);
+            $cost = $shipment->additionalCosts()->create([
+                'cost_type' => AdditionalCostType::FREIGHT->value,
+                'description' => "Freight {$name}",
+                'amount' => 10_000_000,
+                'currency_code' => 'USD',
+                'exchange_rate' => 1,
+                'amount_in_document_currency' => 10_000_000,
+                'billable_to' => BillableTo::CLIENT->value,
+                'status' => AdditionalCostStatus::PENDING->value,
+                'forwarder_company_id' => $forwarder->id,
+                'forwarder_amount' => 9_000_000,
+                'forwarder_currency_code' => 'USD',
+            ]);
+            $psi = $this->makeScheduleItem([
+                'payable_type' => Shipment::class,
+                'payable_id' => $shipment->id,
+                'notes' => PaymentScheduleItem::FORWARDER_PAYABLE_TAG,
+                'source_type' => AdditionalCost::class,
+                'source_id' => $cost->id,
+            ]);
+
+            return [$forwarder, $psi];
+        };
+        [$sea, $seaPsi] = $freightOf('Sea Logistics');
+        [$truck, $truckPsi] = $freightOf('Truck Logistics');
+
+        $clientDiscount = $shipment->additionalCosts()->create([
+            'cost_type' => AdditionalCostType::DISCOUNT->value,
+            'description' => 'Client discount',
+            'amount' => -1_000_000,
+            'currency_code' => 'USD',
+            'exchange_rate' => 1,
+            'amount_in_document_currency' => -1_000_000,
+            'billable_to' => BillableTo::CLIENT->value,
+            'status' => AdditionalCostStatus::PENDING->value,
+        ]);
+        $this->makeScheduleItem([
+            'payable_type' => Shipment::class,
+            'payable_id' => $shipment->id,
+            'is_credit' => true,
+            'source_type' => AdditionalCost::class,
+            'source_id' => $clientDiscount->id,
+        ]);
+
+        $helper = new class
+        {
+            use HasPaymentFormSections;
+        };
+
+        $this->assertSame([$seaPsi->id], $helper::getCompanyScheduleItems($sea->id, PaymentDirection::OUTBOUND)->pluck('id')->all());
+        $this->assertSame([$truckPsi->id], $helper::getCompanyScheduleItems($truck->id, PaymentDirection::OUTBOUND)->pluck('id')->all());
+        $this->assertSame([], $helper::getCompanyCreditItems($sea->id, PaymentDirection::OUTBOUND)->pluck('id')->all(), 'client credit leaked to the forwarder');
+    }
+
     public function test_payment_form_lists_supplier_credit_of_forwarder_only_company(): void
     {
         $forwarder = Company::create(['name' => 'TAS Logistics', 'status' => 'active']);

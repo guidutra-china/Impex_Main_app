@@ -559,8 +559,6 @@ trait HasPaymentFormSections
     {
         $directionValue = $direction instanceof PaymentDirection ? $direction->value : $direction;
 
-        $isForwarder = Company::find($companyId)?->isForwarder() ?? false;
-
         $query = PaymentScheduleItem::query()
             ->where('is_credit', false)
             ->whereNotIn('status', [
@@ -636,12 +634,11 @@ trait HasPaymentFormSections
             // A company can be forwarder AND supplier at once (e.g. a logistics
             // agent that also invoices export documents as a supplier leg), so
             // the two legs are OR'ed, never mutually exclusive by role.
-            $forwarderShipmentIds = $isForwarder
-                ? \App\Domain\Financial\Models\AdditionalCost::where('forwarder_company_id', $companyId)
-                    ->where('costable_type', (new Shipment)->getMorphClass())
-                    ->pluck('costable_id')
-                    ->unique()
-                : collect();
+            // The forwarder leg is matched by the cost, not by the shipment: a
+            // shipment can carry freights of several forwarders.
+            $forwarderCostIds = AdditionalCost::query()
+                ->where('forwarder_company_id', $companyId)
+                ->pluck('id');
 
             $poIds = PurchaseOrder::where('supplier_company_id', $companyId)->pluck('id');
 
@@ -662,14 +659,14 @@ trait HasPaymentFormSections
                 ->where('status', DebitNoteStatus::ISSUED->value)
                 ->pluck('id');
 
-            $query->where(function ($q) use ($forwarderShipmentIds, $poIds, $supplierAdditionalCostIds, $supplierDnIds) {
-                // Forwarder leg: [forwarder-payable] rows on shipments this
+            $query->where(function ($q) use ($forwarderCostIds, $poIds, $supplierAdditionalCostIds, $supplierDnIds) {
+                // Forwarder leg: [forwarder-payable] rows of the costs this
                 // company forwards.
-                if ($forwarderShipmentIds->isNotEmpty()) {
-                    $q->orWhere(function ($q2) use ($forwarderShipmentIds) {
-                        $q2->where('payable_type', Shipment::class)
-                            ->whereIn('payable_id', $forwarderShipmentIds)
-                            ->where('notes', 'LIKE', '%'.PaymentScheduleItem::FORWARDER_PAYABLE_TAG.'%');
+                if ($forwarderCostIds->isNotEmpty()) {
+                    $q->orWhere(function ($q2) use ($forwarderCostIds) {
+                        $q2->where('source_type', AdditionalCost::class)
+                            ->whereIn('source_id', $forwarderCostIds)
+                            ->withSideTag(PaymentScheduleItem::FORWARDER_PAYABLE_TAG);
                     });
                 }
 
@@ -705,8 +702,6 @@ trait HasPaymentFormSections
     public static function getCompanyCreditItems(int $companyId, mixed $direction): Collection
     {
         $directionValue = $direction instanceof PaymentDirection ? $direction->value : $direction;
-
-        $isForwarder = Company::find($companyId)?->isForwarder() ?? false;
 
         $query = PaymentScheduleItem::query()
             ->where('is_credit', true)
@@ -768,12 +763,11 @@ trait HasPaymentFormSections
             // Same rule as getCompanyScheduleItems: forwarder and supplier legs
             // are OR'ed, a forwarder-only company still gets its supplier-leg
             // credits (e.g. the supplier side of a discount).
-            $forwarderShipmentIds = $isForwarder
-                ? \App\Domain\Financial\Models\AdditionalCost::where('forwarder_company_id', $companyId)
-                    ->where('costable_type', (new Shipment)->getMorphClass())
-                    ->pluck('costable_id')
-                    ->unique()
-                : collect();
+            // The forwarder leg is matched by the cost, not by the shipment: a
+            // shipment can carry freights of several forwarders.
+            $forwarderCostIds = AdditionalCost::query()
+                ->where('forwarder_company_id', $companyId)
+                ->pluck('id');
 
             $poIds = PurchaseOrder::where('supplier_company_id', $companyId)->pluck('id');
 
@@ -796,10 +790,12 @@ trait HasPaymentFormSections
                 ->where('billable_to', BillableTo::SUPPLIER->value)
                 ->pluck('id');
 
-            $query->where(function ($q) use ($forwarderShipmentIds, $poIds, $supplierAdditionalCostIds, $supplierBilledCostIds, $creditNoteIds) {
-                if ($forwarderShipmentIds->isNotEmpty()) {
-                    $q->orWhere(function ($q2) use ($forwarderShipmentIds) {
-                        $q2->where('payable_type', Shipment::class)->whereIn('payable_id', $forwarderShipmentIds);
+            $query->where(function ($q) use ($forwarderCostIds, $poIds, $supplierAdditionalCostIds, $supplierBilledCostIds, $creditNoteIds) {
+                if ($forwarderCostIds->isNotEmpty()) {
+                    $q->orWhere(function ($q2) use ($forwarderCostIds) {
+                        $q2->where('source_type', AdditionalCost::class)
+                            ->whereIn('source_id', $forwarderCostIds)
+                            ->withSideTag(PaymentScheduleItem::FORWARDER_PAYABLE_TAG);
                     });
                 }
                 $q->orWhere(function ($q2) use ($poIds) {
