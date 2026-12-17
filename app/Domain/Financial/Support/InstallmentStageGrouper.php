@@ -38,6 +38,7 @@ final class InstallmentStageGrouper
                 'remaining' => 0,
                 'count' => 0,
                 'earliest_due' => null,
+                'earliest_due_label' => null,
                 'items' => collect(),
             ];
 
@@ -50,6 +51,7 @@ final class InstallmentStageGrouper
             if ($item->due_date !== null
                 && ($groups[$key]['earliest_due'] === null || $item->due_date->lt($groups[$key]['earliest_due']))) {
                 $groups[$key]['earliest_due'] = $item->due_date;
+                $groups[$key]['earliest_due_label'] = $item->dueDateLabel();
             }
         }
 

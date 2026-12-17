@@ -14,9 +14,9 @@ use App\Domain\Infrastructure\Support\Money;
 use App\Domain\Logistics\Models\Shipment;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
 use App\Domain\Settings\Models\Currency;
+use App\Filament\Concerns\HasDueDateActions;
 use BackedEnum;
 use Filament\Actions\Action;
-use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
@@ -26,6 +26,8 @@ use Illuminate\Support\HtmlString;
 
 class PaymentScheduleRelationManager extends RelationManager
 {
+    use HasDueDateActions;
+
     protected static string $relationship = 'paymentScheduleItems';
 
     protected static ?string $title = 'Payment Schedule';
@@ -159,7 +161,8 @@ class PaymentScheduleRelationManager extends RelationManager
                     ->label(__('forms.labels.due_date'))
                     ->date('d/m/Y')
                     ->placeholder(__('forms.placeholders.tbd'))
-                    ->color(fn ($record) => $record->due_date?->isPast() && ! $record->status->isResolved() ? 'danger' : null),
+                    ->description(fn ($record) => $record->status->isResolved() ? null : $record->dueDateOriginLabel())
+                    ->color(fn ($record) => $record->isOverdue() ? 'danger' : null),
                 TextColumn::make('is_blocking')
                     ->label(__('forms.labels.blocking'))
                     ->formatStateUsing(fn ($state) => $state ? 'Yes' : 'No')
@@ -193,6 +196,7 @@ class PaymentScheduleRelationManager extends RelationManager
             ])
             ->recordActions([
                 $this->setDueDateAction(),
+                $this->unlockDueDateAction(),
                 $this->waiveAction(),
                 $this->restoreWaivedAction(),
                 $this->deleteScheduleItemAction(),
@@ -477,26 +481,6 @@ class PaymentScheduleRelationManager extends RelationManager
                     ->title($count.' schedule items regenerated')
                     ->success()
                     ->send();
-            });
-    }
-
-    protected function setDueDateAction(): Action
-    {
-        return Action::make('setDueDate')
-            ->label(__('forms.labels.set_due_date'))
-            ->icon('heroicon-o-calendar')
-            ->color('info')
-            ->form([
-                DatePicker::make('due_date')
-                    ->label(__('forms.labels.due_date'))
-                    ->required(),
-            ])
-            ->visible(fn ($record) => ! $record->status->isResolved()
-                && auth()->user()?->can('edit-payments'))
-            ->action(function ($record, array $data) {
-                $record->update(['due_date' => $data['due_date']]);
-
-                Notification::make()->title('Due date updated')->success()->send();
             });
     }
 

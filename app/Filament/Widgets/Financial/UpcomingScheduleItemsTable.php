@@ -55,7 +55,8 @@ abstract class UpcomingScheduleItemsTable extends TableWidget
                     ->color('primary'),
                 TextColumn::make('due_date')
                     ->label(__('forms.labels.due_date'))
-                    ->date('d/m/Y'),
+                    ->date('d/m/Y')
+                    ->description(fn (PaymentScheduleItem $record) => $record->dueDateOriginLabel()),
                 TextColumn::make('remaining_amount')
                     ->label(__('forms.labels.remaining_amount'))
                     ->state(fn (PaymentScheduleItem $record) => $record->currency_code.' '.Money::formatDisplay((int) $record->remaining_amount))

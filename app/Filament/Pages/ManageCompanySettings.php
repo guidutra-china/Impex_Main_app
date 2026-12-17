@@ -7,6 +7,7 @@ use BackedEnum;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Toggle;
 use Filament\Pages\SettingsPage;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Tabs;
@@ -196,6 +197,24 @@ class ManageCompanySettings extends SettingsPage
                                             ->columnSpanFull(),
                                     ]),
                             ]),
+                        Tabs\Tab::make(__('due_dates.settings_title'))
+                            ->icon('heroicon-o-calendar-days')
+                            ->schema([
+                                Section::make(__('due_dates.settings_title'))
+                                    ->description(__('due_dates.settings_description'))
+                                    ->schema([
+                                        self::daysInput('due_date_days_to_departure', 'days_to_departure'),
+                                        self::daysInput('due_date_transit_days_sea', 'transit_sea'),
+                                        self::daysInput('due_date_transit_days_air', 'transit_air'),
+                                        self::daysInput('due_date_transit_days_land', 'transit_land'),
+                                        self::daysInput('due_date_debit_note_days', 'debit_note_days'),
+                                        Toggle::make('due_date_nightly_sync')
+                                            ->label(__('due_dates.nightly'))
+                                            ->helperText(__('due_dates.nightly_helper'))
+                                            ->columnSpanFull(),
+                                    ])
+                                    ->columns(3),
+                            ]),
                         Tabs\Tab::make(__('forms.tabs.bank_details_for_documents'))
                             ->icon('heroicon-o-building-library')
                             ->schema([
@@ -214,5 +233,15 @@ class ManageCompanySettings extends SettingsPage
                     ])
                     ->columnSpanFull(),
             ]);
+    }
+
+    private static function daysInput(string $name, string $label): TextInput
+    {
+        return TextInput::make($name)
+            ->label(__('due_dates.'.$label))
+            ->required()
+            ->integer()
+            ->minValue(0)
+            ->maxValue(365);
     }
 }

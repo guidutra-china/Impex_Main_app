@@ -3,6 +3,7 @@
 namespace App\Filament\Portal\Resources\ProformaInvoiceResource\Widgets;
 
 use App\Domain\Financial\Enums\PaymentScheduleStatus;
+use App\Domain\Financial\Models\PaymentScheduleItem;
 use App\Domain\Financial\Support\ScheduleSettlementSummary;
 use App\Domain\Infrastructure\Support\Money;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
@@ -49,7 +50,7 @@ class PortalProformaInvoiceStats extends Widget
         $paidProgress = $summary->paidProgress();
 
         $overdueAmount = $regularItems
-            ->where('status', PaymentScheduleStatus::OVERDUE)
+            ->filter(fn (PaymentScheduleItem $i) => $i->isOverdue())
             ->sum(fn ($i) => $i->remaining_amount);
 
         $cards = [
@@ -104,11 +105,11 @@ class PortalProformaInvoiceStats extends Widget
             'label' => $item->label,
             'label_clean' => preg_replace('/\s*\x{2014}\s*\[.*\]\s*$/u', '', $item->label ?? ''),
             'shipment_ref' => $item->shipment ? ($item->shipment->bl_number ?: $item->shipment->reference) : null,
-            'status_value' => $item->status->value,
+            'status_value' => $item->displayStatus()->value,
             'status_label' => $item->status->getLabel(),
             'status_color' => $item->status->getColor(),
             'status_icon' => $item->status->getIcon(),
-            'due_date' => $item->due_date?->format('M d, Y'),
+            'due_date' => $item->dueDateLabel('M d, Y'),
             'due_date_sort' => $item->due_date?->format('Y-m-d') ?? '',
             'percentage' => $item->percentage,
             'amount' => Money::format(abs($item->amount)),
@@ -171,7 +172,7 @@ class PortalProformaInvoiceStats extends Widget
             ->first();
 
         if ($nextDue?->due_date) {
-            $parts[] = __('widgets.document_summary.next').': '.$nextDue->due_date->format('M d, Y');
+            $parts[] = __('widgets.document_summary.next').': '.$nextDue->dueDateLabel('M d, Y');
         }
 
         return implode(' | ', $parts) ?: __('widgets.document_summary.outstanding');

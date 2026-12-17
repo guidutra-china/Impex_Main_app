@@ -177,6 +177,7 @@ class ShipmentPaymentSummaryService
                 'amount' => (int) $item->amount,
                 'paid' => $paid,
                 'due_date' => $item->due_date,
+                'estimated' => (bool) $item->due_date_is_estimated,
                 'currency' => $item->currency_code,
                 'prorated' => false,
             ];
@@ -229,6 +230,7 @@ class ShipmentPaymentSummaryService
                     'amount' => $sliceAmount,
                     'paid' => (int) round($sliceAmount * $paidRatio),
                     'due_date' => $item->due_date,
+                    'estimated' => (bool) $item->due_date_is_estimated,
                     'currency' => $item->currency_code,
                     'prorated' => true,
                 ];
@@ -253,10 +255,11 @@ class ShipmentPaymentSummaryService
 
                 $percentages = $group->pluck('percentage')->filter()->unique();
 
-                $openDueDates = $group
+                $openDated = $group
                     ->filter(fn (array $entry) => $entry['amount'] - $entry['paid'] > self::PAID_TOLERANCE)
-                    ->pluck('due_date')
-                    ->filter();
+                    ->filter(fn (array $entry) => $entry['due_date'] !== null)
+                    ->sortBy(fn (array $entry) => $entry['due_date']->getTimestamp());
+                $next = $openDated->first();
 
                 return [
                     'condition' => $condition,
@@ -265,8 +268,9 @@ class ShipmentPaymentSummaryService
                     'amount' => $amount,
                     'paid' => $paid,
                     'remaining' => $remaining,
-                    'status' => $this->deriveStatus($amount, $paid, $remaining, $openDueDates),
-                    'next_due_date' => $openDueDates->sort()->first(),
+                    'status' => $this->deriveStatus($amount, $paid, $remaining, $openDated->where('estimated', false)->pluck('due_date')),
+                    'next_due_date' => $next['due_date'] ?? null,
+                    'next_due_estimated' => $next['estimated'] ?? false,
                     'prorated' => $group->contains(fn (array $entry) => $entry['prorated']),
                 ];
             })

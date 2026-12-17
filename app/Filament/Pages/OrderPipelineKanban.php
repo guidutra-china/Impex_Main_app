@@ -2,7 +2,6 @@
 
 namespace App\Filament\Pages;
 
-use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Infrastructure\Support\Money;
 use App\Domain\Inquiries\Models\Inquiry;
 use App\Domain\Logistics\Models\Shipment;
@@ -139,7 +138,7 @@ class OrderPipelineKanban extends Page
                 'items_count' => $pi->items->count(),
                 'subtitle' => $pi->status->getLabel(),
                 'has_overdue' => $pi->paymentScheduleItems
-                    ->contains(fn ($item) => $item->status === PaymentScheduleStatus::OVERDUE),
+                    ->contains(fn ($item) => $item->isOverdue()),
             ])->toArray(),
         ];
     }
@@ -169,7 +168,7 @@ class OrderPipelineKanban extends Page
                 'items_count' => $po->items->count(),
                 'subtitle' => $po->proformaInvoice?->reference ?? '—',
                 'has_overdue' => $po->paymentScheduleItems
-                    ->contains(fn ($item) => $item->status === PaymentScheduleStatus::OVERDUE),
+                    ->contains(fn ($item) => $item->isOverdue()),
                 'days_since_update' => $po->updated_at->diffInDays(now()),
             ])->toArray(),
         ];

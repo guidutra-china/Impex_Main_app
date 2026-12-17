@@ -268,7 +268,7 @@ class Client360DataService
                 ->whereIn('payable_id', $piIds)
                 ->where('is_credit', false)
                 ->whereIn('status', $unresolved)
-                ->get(['id', 'currency_code', 'amount', 'status']);
+                ->get(['id', 'currency_code', 'amount', 'status', 'is_credit', 'due_date', 'due_date_is_estimated']);
 
         $payables = $poIds === []
             ? collect()
@@ -277,18 +277,18 @@ class Client360DataService
                 ->whereIn('payable_id', $poIds)
                 ->where('is_credit', false)
                 ->whereIn('status', $unresolved)
-                ->get(['id', 'currency_code', 'amount', 'status']);
+                ->get(['id', 'currency_code', 'amount', 'status', 'is_credit', 'due_date', 'due_date_is_estimated']);
 
         return new Client360FinancialSummary(
             receivablesByCurrency: $this->sumByCurrency($receivables),
             receivablesCountByCurrency: $this->countByCurrency($receivables),
             overdueReceivablesByCurrency: $this->sumByCurrency(
-                $receivables->where('status', PaymentScheduleStatus::OVERDUE),
+                $receivables->filter(fn (PaymentScheduleItem $item) => $item->isOverdue()),
             ),
             payablesByCurrency: $this->sumByCurrency($payables),
             payablesCountByCurrency: $this->countByCurrency($payables),
             overduePayablesByCurrency: $this->sumByCurrency(
-                $payables->where('status', PaymentScheduleStatus::OVERDUE),
+                $payables->filter(fn (PaymentScheduleItem $item) => $item->isOverdue()),
             ),
         );
     }
@@ -472,13 +472,13 @@ class Client360DataService
             ->whereIn('payable_id', $poIds)
             ->where('is_credit', false)
             ->whereIn('status', $unresolved)
-            ->get(['id', 'currency_code', 'amount', 'status']);
+            ->get(['id', 'currency_code', 'amount', 'status', 'is_credit', 'due_date', 'due_date_is_estimated']);
 
         return [
             'by_currency' => $this->sumByCurrency($items),
             'count_by_currency' => $this->countByCurrency($items),
             'overdue_by_currency' => $this->sumByCurrency(
-                $items->where('status', PaymentScheduleStatus::OVERDUE),
+                $items->filter(fn (PaymentScheduleItem $item) => $item->isOverdue()),
             ),
         ];
     }

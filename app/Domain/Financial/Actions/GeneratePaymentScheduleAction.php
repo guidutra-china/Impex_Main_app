@@ -9,6 +9,8 @@ use App\Domain\Financial\Models\AdditionalCost;
 use App\Domain\Financial\Models\PaymentScheduleItem;
 use App\Domain\Financial\Services\ScheduleExpectationCalculator;
 use App\Domain\Financial\Support\AdditionalCostSideStatus;
+use App\Domain\Financial\Support\DueDateLocks;
+use App\Domain\Financial\Support\DueDateResolver;
 use App\Domain\Logistics\Models\Shipment;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
 use App\Domain\PurchaseOrders\Models\PurchaseOrder;
@@ -84,7 +86,7 @@ class GeneratePaymentScheduleAction
 
     public function regenerate(Model $payable): int
     {
-        return DB::transaction(function () use ($payable) {
+        return DueDateLocks::preserve(fn () => DB::transaction(function () use ($payable) {
             $processed = $this->regenerateBaseItems($payable);
 
             // For PI/PO: also recalculate shipment-dependent items across all linked shipments
@@ -99,8 +101,11 @@ class GeneratePaymentScheduleAction
             // Recalculate statuses based on actual allocations
             $this->recalculateAllStatuses($payable);
 
+            // A última etapa pode ter sido apagada: refaz a data dos custos.
+            app(SyncDueDatesAction::class)->costsOf(get_class($payable), (int) $payable->getKey());
+
             return $processed;
-        });
+        }));
     }
 
     protected function regenerateBaseItems(Model $payable): int
@@ -615,6 +620,11 @@ class GeneratePaymentScheduleAction
 
     public function executeForShipment(Shipment $shipment): int
     {
+        return DueDateLocks::preserve(fn () => $this->buildForShipment($shipment));
+    }
+
+    private function buildForShipment(Shipment $shipment): int
+    {
         $shipment->loadMissing(['items.proformaInvoiceItem.proformaInvoice.paymentTerm.stages']);
 
         // Group shipment items by PI
@@ -734,7 +744,7 @@ class GeneratePaymentScheduleAction
 
     public function regenerateForShipment(Shipment $shipment): int
     {
-        return DB::transaction(function () use ($shipment) {
+        return DueDateLocks::preserve(fn () => DB::transaction(function () use ($shipment) {
             // Step 1: Sync statuses BEFORE deletion — items with approved allocations
             // should be marked PAID so they're protected by the status filter.
             $this->recalculateAllStatuses($shipment);
@@ -760,7 +770,7 @@ class GeneratePaymentScheduleAction
             $this->recalculateAllStatuses($shipment);
 
             return $count;
-        });
+        }));
     }
 
     /**
@@ -1090,30 +1100,14 @@ class GeneratePaymentScheduleAction
     }
 
     /**
-     * Business rule: when an AdditionalCost of type FREIGHT is scheduled
-     * against a Shipment that has an ETA, default the due_date to ETA - 3 days.
-     * Other cost types and non-Shipment payables fall through to NULL so the
-     * caller's existing behavior is preserved.
+     * Custos de embarque vencem 3 dias antes do ETA. Sem ETA, ou em PI/PO,
+     * devolve null: a parcela calcula a própria data ao ser gravada.
      */
     protected function resolveAdditionalCostDueDate(AdditionalCost $cost, Model $payable): ?\Carbon\Carbon
     {
-        if (! $payable instanceof Shipment) {
-            return null;
-        }
-
-        $costType = $cost->cost_type instanceof AdditionalCostType
-            ? $cost->cost_type
-            : (is_string($cost->cost_type) ? AdditionalCostType::tryFrom($cost->cost_type) : null);
-
-        if ($costType !== AdditionalCostType::FREIGHT) {
-            return null;
-        }
-
-        if (! $payable->eta) {
-            return null;
-        }
-
-        return \Carbon\Carbon::parse($payable->eta)->subDays(3);
+        return $payable instanceof Shipment
+            ? DueDateResolver::shipmentCostDate($payable)?->toMutable()
+            : null;
     }
 
     protected function isBlockingCondition(?CalculationBase $condition): bool
@@ -1154,25 +1148,11 @@ class GeneratePaymentScheduleAction
 
     protected function calculateShipmentDueDate(Shipment $shipment, $stage): ?\Carbon\Carbon
     {
-        $baseDate = match ($stage->calculation_base) {
-            CalculationBase::BEFORE_SHIPMENT,
-            CalculationBase::SHIPMENT_DATE,
-            CalculationBase::BL_DATE => $shipment->etd,
-            CalculationBase::DELIVERY_DATE => $shipment->eta,
-            default => null,
-        };
-
-        if (! $baseDate) {
-            return null;
-        }
-
-        if ($stage->calculation_base === CalculationBase::BEFORE_SHIPMENT) {
-            return $baseDate->copy()->subDays(max($stage->days, 2));
-        }
-
-        return $stage->days != 0
-            ? $baseDate->copy()->addDays($stage->days)
-            : $baseDate->copy();
+        return DueDateResolver::fromShipmentDates(
+            $shipment,
+            $stage->calculation_base,
+            (int) $stage->days,
+        )?->toMutable();
     }
 
     protected function generateLabel($stage): string

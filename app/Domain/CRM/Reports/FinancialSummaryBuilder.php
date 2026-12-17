@@ -165,7 +165,7 @@ final class FinancialSummaryBuilder
                 }
 
                 $open = $itemAmount - $allocated;
-                if ($open <= 0 || $item->due_date === null) {
+                if ($open <= 0 || $item->due_date === null || $item->due_date_is_estimated) {
                     continue;
                 }
 

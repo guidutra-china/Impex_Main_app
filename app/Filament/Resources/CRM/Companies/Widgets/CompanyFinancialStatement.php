@@ -81,7 +81,7 @@ class CompanyFinancialStatement extends Widget
             $waived = $this->waivedOpen($scheduleItems);
             $remaining = max(0, $total - $paid - $waived);
             $overdue = $scheduleItems
-                ->where('status', PaymentScheduleStatus::OVERDUE)
+                ->filter(fn (PaymentScheduleItem $i) => $i->isOverdue())
                 ->sum(fn ($i) => $i->remaining_amount);
 
             $totalInvoiced += $total;
@@ -144,7 +144,7 @@ class CompanyFinancialStatement extends Widget
             $waived = $this->waivedOpen($scheduleItems);
             $remaining = max(0, $total - $paid - $waived);
             $overdue = $scheduleItems
-                ->where('status', PaymentScheduleStatus::OVERDUE)
+                ->filter(fn (PaymentScheduleItem $i) => $i->isOverdue())
                 ->sum(fn ($i) => $i->remaining_amount);
 
             $totalOrdered += $total;
@@ -235,7 +235,7 @@ class CompanyFinancialStatement extends Widget
             $paid = $paidItems->sum('paid_amount');
             $remaining = max(0, $total - $paid - $this->waivedOpen($paidItems));
             $overdue = $paidItems
-                ->where('status', PaymentScheduleStatus::OVERDUE)
+                ->filter(fn (PaymentScheduleItem $i) => $i->isOverdue())
                 ->sum(fn ($i) => $i->remaining_amount);
 
             $totalCosts += $total;

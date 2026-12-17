@@ -84,13 +84,15 @@ class PaymentStatementPdfTemplate extends AbstractPdfTemplate
             return [
                 'index' => $index + 1,
                 'label' => $item->label ?? $item->paymentTermStage?->name ?? '—',
-                'due_date' => $item->due_date ? $this->formatDate($item->due_date) : '—',
+                'due_date' => $item->due_date
+                    ? $this->formatDate($item->due_date).($item->due_date_is_estimated ? ' '.__('due_dates.estimated_suffix', [], 'en') : '')
+                    : '—',
                 'amount' => $this->formatMoney($item->amount, $currencyCode, 2),
                 'paid' => $this->formatMoney($cashPaid, $currencyCode, 2),
                 'credit_applied' => $this->formatMoney($item->credit_applied_amount, $currencyCode, 2),
                 'balance' => $this->formatMoney($item->remaining_amount, $currencyCode, 2),
-                'status' => $item->status->getEnglishLabel(),
-                'status_value' => $item->status->value,
+                'status' => $item->displayStatus()->getEnglishLabel(),
+                'status_value' => $item->displayStatus()->value,
             ];
         });
 
@@ -200,7 +202,7 @@ class PaymentStatementPdfTemplate extends AbstractPdfTemplate
         $nonWaived = $scheduleItems->where('status', '!=', PaymentScheduleStatus::WAIVED);
         $scheduleOutstanding = (int) $nonWaived->sum(fn (PaymentScheduleItem $item) => $item->remaining_amount);
         $overdueOutstanding = (int) $scheduleItems
-            ->where('status', PaymentScheduleStatus::OVERDUE)
+            ->filter(fn (PaymentScheduleItem $item) => $item->isOverdue())
             ->sum(fn (PaymentScheduleItem $item) => $item->remaining_amount);
 
         $outstanding = $scheduleOutstanding + $debitNotesOutstanding;

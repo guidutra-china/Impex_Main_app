@@ -39,17 +39,24 @@ class UpdatePaymentScheduleFromProductionAction
             // Find qualifying payment items at PI level:
             // - AFTER_PRODUCTION condition
             // - PENDING status
-            // - null due_date (idempotency guard — items already dated are never re-touched)
+            // - still without a real date: null or only estimated (idempotency guard —
+            //   items already dated by this event, or by hand, are never re-touched)
             $scheduleItems = PaymentScheduleItem::where('payable_type', get_class($pi))
                 ->where('payable_id', $pi->id)
                 ->where('due_condition', CalculationBase::AFTER_PRODUCTION)
                 ->where('status', PaymentScheduleStatus::PENDING)
-                ->whereNull('due_date')
+                ->whereNull('due_date_locked_at')
+                ->where(fn ($q) => $q
+                    ->whereNull('due_date')
+                    ->orWhere('due_date_is_estimated', true))
                 ->get();
 
             foreach ($scheduleItems as $item) {
                 if ($readinessPct >= $item->percentage) {
-                    $item->update(['due_date' => now()->toDateString()]);
+                    $item->update([
+                        'due_date' => now()->toDateString(),
+                        'due_date_is_estimated' => false,
+                    ]);
                     $updatedItems[] = $item->id;
                 }
             }

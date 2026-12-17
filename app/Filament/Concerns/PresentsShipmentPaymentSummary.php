@@ -81,7 +81,9 @@ trait PresentsShipmentPaymentSummary
             'paid' => Money::formatDisplay($stage['paid']),
             'remaining' => Money::formatDisplay($stage['remaining']),
             'has_difference' => $stage['remaining'] > 100,
-            'due_date' => $dueDate?->format('d/m/Y'),
+            'due_date' => $dueDate === null
+                ? null
+                : $dueDate->format('d/m/Y').(($stage['next_due_estimated'] ?? false) ? ' '.__('due_dates.estimated_suffix') : ''),
         ];
     }
 }

@@ -46,7 +46,7 @@ class CashFlowProjection extends Widget
                 PaymentScheduleStatus::WAIVED->value,
             ])
             ->whereNotNull('due_date')
-            ->select(['payable_type', 'currency_code', 'amount', 'due_date', 'status'])
+            ->select(['payable_type', 'currency_code', 'amount', 'due_date', 'due_date_is_estimated', 'is_credit', 'status'])
             ->get();
 
         $projection = [];
@@ -88,12 +88,12 @@ class CashFlowProjection extends Widget
 
             $overdueInflow = $periodItems
                 ->where('payable_type', $piMorphClass)
-                ->where('status', PaymentScheduleStatus::OVERDUE->value)
+                ->filter(fn (PaymentScheduleItem $item) => $item->isOverdue())
                 ->count();
 
             $overdueOutflow = $periodItems
                 ->where('payable_type', $poMorphClass)
-                ->where('status', PaymentScheduleStatus::OVERDUE->value)
+                ->filter(fn (PaymentScheduleItem $item) => $item->isOverdue())
                 ->count();
 
             $projection[] = [

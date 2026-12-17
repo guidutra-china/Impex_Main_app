@@ -109,6 +109,7 @@ final class AccountsReceivableQuery
                 ->whereIn('status', $openStatuses)
                 ->whereNotNull('due_date')
                 ->whereDate('due_date', '<', $today)
+                ->where('due_date_is_estimated', false)
                 ->orderBy('due_date')
                 ->get()
                 ->filter(fn (PaymentScheduleItem $item) => $item->remaining_amount > 0)
@@ -116,7 +117,12 @@ final class AccountsReceivableQuery
                 ->values();
         }
 
-        $noDueDateQuery = (clone $base)->whereNull('due_date');
+        // Estimativa que já passou não é atraso: entra aqui, e não some do relatório.
+        $noDueDateQuery = (clone $base)->where(fn ($q) => $q
+            ->whereNull('due_date')
+            ->orWhere(fn ($past) => $past
+                ->where('due_date_is_estimated', true)
+                ->whereDate('due_date', '<', min($today, $dateFrom))));
         if (! $includePaid) {
             $noDueDateQuery->whereIn('status', $openStatuses);
         }

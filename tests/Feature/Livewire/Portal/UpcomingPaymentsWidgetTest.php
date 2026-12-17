@@ -97,6 +97,9 @@ class UpcomingPaymentsWidgetTest extends TestCase
             'currency_code' => 'USD',
         ]);
         app(IssueDebitNoteAction::class)->execute($dn);
+
+        // Legado: parcelas de antes do vencimento automático, ainda sem data.
+        PaymentScheduleItem::query()->whereNotNull('source_type')->update(['due_date' => null]);
     }
 
     protected function tearDown(): void
@@ -148,6 +151,17 @@ class UpcomingPaymentsWidgetTest extends TestCase
         $data = $this->viewData();
 
         $this->assertSame(['DN', 'Shipment'], collect($data['pending'])->pluck('doc_type')->sort()->values()->all());
+        $this->assertSame('105.00', $data['pendingTotal']);
+    }
+
+    public function test_past_estimate_is_never_shown_as_overdue(): void
+    {
+        PaymentScheduleItem::query()->whereNotNull('source_type')
+            ->update(['due_date' => '2026-09-01', 'due_date_is_estimated' => true]);
+
+        $data = $this->viewData();
+
+        $this->assertSame([], $data['overdue']);
         $this->assertSame('105.00', $data['pendingTotal']);
     }
 

@@ -17,6 +17,7 @@ use App\Domain\Infrastructure\Support\Money;
 use App\Domain\Logistics\Models\Shipment;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
 use App\Domain\PurchaseOrders\Models\PurchaseOrder;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -298,7 +299,7 @@ final class ShipmentCostSectionBuilder implements FinancialSectionBuilder
                 $rows[] = [
                     '_row_type' => 'detail',
                     'number' => '  ↳ '.($item->label ?? 'Installment'),
-                    'bl_number' => optional($item->due_date)->format('d/m/Y') ?? '',
+                    'bl_number' => $item->dueDateLabel() ?? '',
                     'client_reference' => $allocationsText,
                     'etd' => '',
                     'eta' => '',
@@ -444,7 +445,7 @@ final class ShipmentCostSectionBuilder implements FinancialSectionBuilder
             return 'partial';
         }
 
-        if ($item->due_date && $item->due_date->isPast()) {
+        if ($item->isOverdueAsOf(CarbonImmutable::now()->startOfDay())) {
             return 'overdue';
         }
 

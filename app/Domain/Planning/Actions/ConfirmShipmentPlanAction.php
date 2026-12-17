@@ -7,7 +7,6 @@ use App\Domain\Financial\Models\PaymentScheduleItem;
 use App\Domain\Planning\Enums\ShipmentPlanStatus;
 use App\Domain\Planning\Models\ShipmentPlan;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
-use App\Domain\Settings\Models\PaymentTerm;
 use Illuminate\Support\Facades\DB;
 
 class ConfirmShipmentPlanAction
@@ -71,8 +70,6 @@ class ConfirmShipmentPlanAction
 
             $amount = (int) round($shipmentValue * ($stage->percentage / 100));
 
-            $dueDate = $this->calculateDueDate($plan, $stage);
-
             $label = $this->generateLabel($stage, $pi->reference, $plan->reference);
 
             $isBlocking = in_array($stage->calculation_base->value, [
@@ -89,7 +86,7 @@ class ConfirmShipmentPlanAction
                 'amount' => $amount,
                 'currency_code' => $pi->currency_code,
                 'due_condition' => $stage->calculation_base,
-                'due_date' => $dueDate,
+                // Sem due_date: a parcela estima a própria data pelas datas do plano.
                 'status' => PaymentScheduleStatus::PENDING,
                 'is_blocking' => $isBlocking,
                 'sort_order' => ++$sortOffset,
@@ -97,43 +94,18 @@ class ConfirmShipmentPlanAction
         }
     }
 
-    protected function calculateDueDate(ShipmentPlan $plan, $stage): ?\Carbon\Carbon
-    {
-        return match ($stage->calculation_base->value) {
-            'before_shipment' => $plan->planned_shipment_date
-                ? $plan->planned_shipment_date->copy()->subDays(max($stage->days, 2))
-                : null,
-            'shipment_date' => $plan->planned_shipment_date
-                ? ($stage->days > 0
-                    ? $plan->planned_shipment_date->copy()->addDays($stage->days)
-                    : $plan->planned_shipment_date->copy())
-                : null,
-            'delivery_date' => $plan->planned_eta
-                ? ($stage->days > 0
-                    ? $plan->planned_eta->copy()->addDays($stage->days)
-                    : $plan->planned_eta->copy()->subDays(2))
-                : null,
-            'bl_date' => $plan->planned_shipment_date
-                ? ($stage->days > 0
-                    ? $plan->planned_shipment_date->copy()->addDays($stage->days)
-                    : $plan->planned_shipment_date->copy())
-                : null,
-            default => null,
-        };
-    }
-
     protected function generateLabel($stage, string $piReference, string $planReference): string
     {
         $parts = [
-            $stage->percentage . '%',
+            $stage->percentage.'%',
             $stage->calculation_base->getLabel(),
         ];
 
         if ($stage->days > 0) {
-            $parts[] = '(+' . $stage->days . ' days)';
+            $parts[] = '(+'.$stage->days.' days)';
         }
 
-        $parts[] = '[' . $planReference . ' / ' . $piReference . ']';
+        $parts[] = '['.$planReference.' / '.$piReference.']';
 
         return implode(' — ', $parts);
     }

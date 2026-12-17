@@ -47,7 +47,7 @@
                             x-on:click.stop="open = ! open"
                         >
                             <span class="inline-block transition-transform" x-bind:class="open ? 'rotate-90' : ''">▸</span>
-                            <span>{{ $stageGroup['earliest_due']?->format('d/m/Y') ?? '—' }}</span>
+                            <span>{{ $stageGroup['earliest_due_label'] ?? '—' }}</span>
                         </button>
                     </td>
                     <td class="p-2 text-xs text-gray-500">

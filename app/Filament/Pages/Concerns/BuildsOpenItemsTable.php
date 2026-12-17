@@ -106,6 +106,7 @@ trait BuildsOpenItemsTable
                 TextColumn::make('due_date')
                     ->label(__('forms.labels.due_date'))
                     ->date('d/m/Y')
+                    ->description(fn (PaymentScheduleItem $record) => $record->dueDateOriginLabel())
                     ->placeholder('—')
                     ->sortable(),
                 TextColumn::make('aging')
@@ -190,13 +191,17 @@ trait BuildsOpenItemsTable
                         $today = CarbonImmutable::now()->startOfDay();
 
                         match ($value) {
-                            'overdue' => $query->whereNotNull('due_date')->whereDate('due_date', '<', $today),
+                            'overdue' => $query->whereDate('due_date', '<', $today)->where('due_date_is_estimated', false),
                             'd7' => $query->whereNotNull('due_date')->whereDate('due_date', '>=', $today)->whereDate('due_date', '<=', $today->addDays(7)),
                             'd30' => $query->whereNotNull('due_date')->whereDate('due_date', '>', $today->addDays(7))->whereDate('due_date', '<=', $today->addDays(30)),
                             'd60' => $query->whereNotNull('due_date')->whereDate('due_date', '>', $today->addDays(30))->whereDate('due_date', '<=', $today->addDays(60)),
                             'd90' => $query->whereNotNull('due_date')->whereDate('due_date', '>', $today->addDays(60))->whereDate('due_date', '<=', $today->addDays(90)),
                             'd90plus' => $query->whereNotNull('due_date')->whereDate('due_date', '>', $today->addDays(90)),
-                            'none' => $query->whereNull('due_date'),
+                            'none' => $query->where(fn (Builder $inner) => $inner
+                                ->whereNull('due_date')
+                                ->orWhere(fn (Builder $past) => $past
+                                    ->where('due_date_is_estimated', true)
+                                    ->whereDate('due_date', '<', $today))),
                             default => null,
                         };
                     }),
@@ -249,7 +254,7 @@ trait BuildsOpenItemsTable
         $due = CarbonImmutable::parse($record->due_date)->startOfDay();
 
         if ($due->lt($today)) {
-            return 'overdue';
+            return $record->due_date_is_estimated ? 'none' : 'overdue';
         }
 
         $days = $today->diffInDays($due);

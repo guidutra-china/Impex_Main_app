@@ -24,11 +24,17 @@ class SupplierPortalPaymentWiringTest extends TestCase
     use RefreshDatabase;
 
     private Company $clientCompany;
+
     private Company $supplierCompany;
+
     private User $supplierUser;
+
     private ProformaInvoice $pi;
+
     private ProformaInvoiceItem $piItem;
+
     private ProductionSchedule $schedule;
+
     private UpdatePaymentScheduleFromProductionAction $action;
 
     protected function setUp(): void
@@ -39,7 +45,7 @@ class SupplierPortalPaymentWiringTest extends TestCase
         Permission::firstOrCreate(['name' => 'supplier-portal:view-production-schedules', 'guard_name' => 'web']);
         Permission::firstOrCreate(['name' => 'supplier-portal:update-production-actuals', 'guard_name' => 'web']);
 
-        $this->action = new UpdatePaymentScheduleFromProductionAction();
+        $this->action = new UpdatePaymentScheduleFromProductionAction;
 
         $this->clientCompany = Company::create(['name' => 'Client Co', 'status' => 'active']);
         $this->clientCompany->companyRoles()->create(['role' => 'client']);
@@ -167,7 +173,7 @@ class SupplierPortalPaymentWiringTest extends TestCase
         $this->assertEmpty($updatedIds);
 
         $paymentItem->refresh();
-        $this->assertNull($paymentItem->due_date);
+        $this->assertSame('estimated', $paymentItem->due_date_origin);
     }
 
     public function test_non_qualifying_payment_items_remain_unchanged_after_save(): void
@@ -214,7 +220,7 @@ class SupplierPortalPaymentWiringTest extends TestCase
         $this->assertNotContains($nonQualifyingItem->id, $updatedIds);
 
         $nonQualifyingItem->refresh();
-        $this->assertNull($nonQualifyingItem->due_date);
+        $this->assertSame('estimated', $nonQualifyingItem->due_date_origin);
     }
 
     /**

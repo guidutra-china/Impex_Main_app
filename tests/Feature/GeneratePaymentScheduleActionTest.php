@@ -112,7 +112,7 @@ class GeneratePaymentScheduleActionTest extends TestCase
         $this->assertCount(2, $items);
     }
 
-    public function test_execute_creates_shipment_dependent_items_with_null_due_date(): void
+    public function test_execute_estimates_due_date_of_shipment_dependent_items(): void
     {
         $term = $this->createPaymentTerm([
             ['percentage' => 30, 'days' => 0, 'calculation_base' => CalculationBase::ORDER_DATE],
@@ -130,8 +130,10 @@ class GeneratePaymentScheduleActionTest extends TestCase
         // Order date stage should have a due date
         $this->assertNotNull($items[0]->due_date);
 
-        // Shipment-dependent stage should have null due date (TBD)
-        $this->assertNull($items[1]->due_date);
+        $this->assertSame('confirmed', $items[0]->due_date_origin);
+
+        // Sem embarque, a etapa que depende dele nasce com data estimada.
+        $this->assertSame('estimated', $items[1]->due_date_origin);
     }
 
     public function test_execute_calculates_correct_amounts(): void
@@ -216,9 +218,9 @@ class GeneratePaymentScheduleActionTest extends TestCase
 
         $this->assertCount(4, $items);
 
-        // All shipment-dependent stages should have null due dates
+        // Sem embarque, todas nascem com data estimada
         foreach ($items as $item) {
-            $this->assertNull($item->due_date, "Expected null due_date for {$item->due_condition->value}");
+            $this->assertSame('estimated', $item->due_date_origin, "Expected estimated due_date for {$item->due_condition->value}");
         }
     }
 

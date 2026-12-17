@@ -53,8 +53,7 @@ class DiagnoseOperationalAlertsCommand extends Command
 
         $this->section('Overdue payables (PSI on PurchaseOrder)', function () {
             $rows = PaymentScheduleItem::query()
-                ->where('status', PaymentScheduleStatus::OVERDUE)
-                ->where('is_credit', false)
+                ->overdue()
                 ->where('payable_type', PurchaseOrder::class)
                 ->get(['id', 'payable_id', 'amount', 'due_date', 'status']);
             $this->info('count = '.$rows->count());
@@ -62,8 +61,7 @@ class DiagnoseOperationalAlertsCommand extends Command
 
         $this->section('Overdue receivables (PSI on ProformaInvoice)', function () {
             $rows = PaymentScheduleItem::query()
-                ->where('status', PaymentScheduleStatus::OVERDUE)
-                ->where('is_credit', false)
+                ->overdue()
                 ->where('payable_type', ProformaInvoice::class)
                 ->get(['id', 'payable_id', 'amount', 'due_date', 'status']);
             $this->info('count = '.$rows->count());

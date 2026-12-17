@@ -101,13 +101,13 @@ final class AccountsPayableBuilder
                 'document' => $this->documentLabel($parent),
                 'client_reference' => (string) ($parent->client_reference ?? ''),
                 'installment' => (string) ($item->label ?? __('client_accounts_payable.columns.installment')),
-                'due_date' => optional($item->due_date)->format('Y-m-d'),
+                'due_date' => $item->dueDateLabel('Y-m-d', $locale),
                 'amount' => round($amount / Money::SCALE, 2),
                 'paid' => round($paid / Money::SCALE, 2),
                 'balance' => round($balance / Money::SCALE, 2),
                 'status' => $status,
                 'currency' => $currency,
-                'days_overdue' => $this->daysOverdue($item->due_date, $balance),
+                'days_overdue' => $this->daysOverdue($item->due_date_is_estimated ? null : $item->due_date, $balance),
             ];
 
             if (! isset($totalsByCurrency[$currency])) {
@@ -163,7 +163,7 @@ final class AccountsPayableBuilder
         if ($paid > 0) {
             return 'partial';
         }
-        if ($item->due_date && $item->due_date->isPast()) {
+        if ($item->isOverdueAsOf(CarbonImmutable::now()->startOfDay())) {
             return PaymentScheduleStatus::OVERDUE->value;
         }
 

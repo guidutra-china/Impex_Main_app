@@ -35,7 +35,7 @@
                     </thead>
                     <tbody class="divide-y divide-gray-100 dark:divide-gray-700">
                         @foreach ($invoices as $invoice)
-                            @php($hasOverdue = $invoice->paymentScheduleItems->contains(fn ($i) => $i->status === PaymentScheduleStatus::OVERDUE))
+                            @php($hasOverdue = $invoice->paymentScheduleItems->contains(fn ($i) => $i->isOverdue()))
                             <tr @class([
                                 'group transition-colors',
                                 'hover:bg-primary-50/40 dark:hover:bg-primary-500/5' => ! $hasOverdue,

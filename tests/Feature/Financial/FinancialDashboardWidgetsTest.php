@@ -165,6 +165,8 @@ class FinancialDashboardWidgetsTest extends TestCase
             'status' => PaymentScheduleStatus::PENDING,
             'is_credit' => false,
         ]);
+        // Parcela legada: criada antes do vencimento automático.
+        PaymentScheduleItem::query()->whereKey($undated->id)->update(['due_date' => null]);
 
         Livewire::test(\App\Filament\Widgets\Financial\UpcomingReceivablesTable::class)
             ->assertCanSeeTableRecords([$dated])

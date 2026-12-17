@@ -29,3 +29,13 @@ Schedule::command('financial:audit-stale-schedules --notify')
     ->withoutOverlapping()
     ->appendOutputTo(storage_path('logs/stale-schedules.log'))
     ->description('Detect payment schedules whose base total diverges from current document values');
+
+// Rede de segurança dos vencimentos: mudança de ETD/ETA já recalcula na hora.
+// Ligada em Configurações da Empresa depois da primeira revisão.
+Schedule::command('financial:sync-due-dates --apply')
+    ->dailyAt('02:30')
+    ->when(fn () => app(\App\Domain\Settings\DataTransferObjects\CompanySettings::class)->due_date_nightly_sync)
+    ->onOneServer()
+    ->withoutOverlapping()
+    ->appendOutputTo(storage_path('logs/due-dates.log'))
+    ->description('Recalculate open installment due dates from the current document and shipment dates');

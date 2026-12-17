@@ -115,7 +115,7 @@ final class PoFinancialSectionBuilder implements FinancialSectionBuilder
                     '_row_type' => 'detail',
                     'number' => '',
                     'supplier' => '',
-                    'date' => optional($item->due_date)->format('Y-m-d'),
+                    'date' => $item->dueDateLabel('Y-m-d'),
                     'status' => $item->status instanceof \BackedEnum ? $item->status->value : (string) $item->status,
                     'payment_term' => '  ↳ '.($item->label ?? __('financial_report.columns.installment')),
                     'total' => round($itemAmount / Money::SCALE, 2),

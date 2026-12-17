@@ -213,6 +213,7 @@ class FinancialOverview extends Page implements HasTable
                 TextColumn::make('due_date')
                     ->label(__('forms.labels.due_date'))
                     ->date('d/m/Y')
+                    ->description(fn ($record) => $record->dueDateOriginLabel())
                     ->placeholder('—')
                     ->sortable(),
                 TextColumn::make('is_blocking')

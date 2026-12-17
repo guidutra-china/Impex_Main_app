@@ -149,6 +149,7 @@ class ListPayments extends ListRecords
                 TextColumn::make('due_date')
                     ->label(__('forms.labels.due_date'))
                     ->date('d/m/Y')
+                    ->description(fn ($record) => $record->due_date_is_estimated ? $record->dueDateOriginLabel() : null)
                     ->placeholder('—')
                     ->sortable(),
                 TextColumn::make('status')

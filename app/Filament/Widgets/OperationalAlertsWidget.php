@@ -8,6 +8,7 @@ use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Financial\Enums\PaymentStatus;
 use App\Domain\Financial\Models\Payment;
 use App\Domain\Financial\Models\PaymentScheduleItem;
+use App\Domain\Financial\Queries\OpenScheduleItemsQuery;
 use App\Domain\Infrastructure\Support\Money;
 use App\Domain\Inquiries\Enums\InquiryStatus;
 use App\Domain\Inquiries\Models\Inquiry;
@@ -43,12 +44,8 @@ class OperationalAlertsWidget extends Widget
     {
         $alerts = [];
 
-        // Overdue — A/P (PurchaseOrder-owned schedule items)
-        $overduePayables = PaymentScheduleItem::query()
-            ->where('status', PaymentScheduleStatus::OVERDUE)
-            ->where('is_credit', false)
-            ->where('payable_type', PurchaseOrder::class)
-            ->count();
+        // Overdue — A/P (same items as the open payables list)
+        $overduePayables = OpenScheduleItemsQuery::payables()->overdue()->count();
 
         if ($overduePayables > 0) {
             $alerts[] = [
@@ -61,12 +58,8 @@ class OperationalAlertsWidget extends Widget
             ];
         }
 
-        // Overdue — A/R (ProformaInvoice-owned schedule items)
-        $overdueReceivables = PaymentScheduleItem::query()
-            ->where('status', PaymentScheduleStatus::OVERDUE)
-            ->where('is_credit', false)
-            ->where('payable_type', ProformaInvoice::class)
-            ->count();
+        // Overdue — A/R (same items as the open receivables list)
+        $overdueReceivables = OpenScheduleItemsQuery::receivables()->overdue()->count();
 
         if ($overdueReceivables > 0) {
             $alerts[] = [

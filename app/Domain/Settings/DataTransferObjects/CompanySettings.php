@@ -64,6 +64,21 @@ class CompanySettings extends Settings
 
     public ?string $email_default_message_fair_inquiry;
 
+    /** Dias entre a emissão da PI/PO e o ETD, enquanto não há embarque. */
+    public int $due_date_days_to_departure;
+
+    public int $due_date_transit_days_sea;
+
+    public int $due_date_transit_days_air;
+
+    /** Terrestre e ferroviário. */
+    public int $due_date_transit_days_land;
+
+    /** Prazo da Debit Note emitida sem vencimento. */
+    public int $due_date_debit_note_days;
+
+    public bool $due_date_nightly_sync;
+
     public static function group(): string
     {
         return 'company';

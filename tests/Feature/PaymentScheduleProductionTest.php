@@ -20,18 +20,24 @@ class PaymentScheduleProductionTest extends TestCase
     use RefreshDatabase;
 
     private Company $clientCompany;
+
     private Company $supplierCompany;
+
     private Inquiry $inquiry;
+
     private ProformaInvoice $pi;
+
     private ProformaInvoiceItem $piItem;
+
     private ProductionSchedule $schedule;
+
     private UpdatePaymentScheduleFromProductionAction $action;
 
     protected function setUp(): void
     {
         parent::setUp();
 
-        $this->action = new UpdatePaymentScheduleFromProductionAction();
+        $this->action = new UpdatePaymentScheduleFromProductionAction;
 
         $this->clientCompany = Company::create(['name' => 'Client Co', 'status' => 'active']);
         $this->clientCompany->companyRoles()->create(['role' => 'client']);
@@ -136,7 +142,7 @@ class PaymentScheduleProductionTest extends TestCase
         $this->assertEmpty($result);
 
         $paymentItem->refresh();
-        $this->assertNull($paymentItem->due_date);
+        $this->assertSame('estimated', $paymentItem->due_date_origin);
     }
 
     public function test_item_with_existing_due_date_is_not_re_updated_idempotent(): void
@@ -179,13 +185,15 @@ class PaymentScheduleProductionTest extends TestCase
             'status' => PaymentScheduleStatus::PENDING->value,
         ]);
 
+        $before = $nonAfterProductionItem->fresh()->due_date;
+
         $result = $this->action->execute($this->schedule);
 
         $this->assertContains($pendingItem->id, $result);
         $this->assertNotContains($nonAfterProductionItem->id, $result);
 
         $nonAfterProductionItem->refresh();
-        $this->assertNull($nonAfterProductionItem->due_date);
+        $this->assertEquals($before, $nonAfterProductionItem->due_date);
     }
 
     public function test_paid_items_are_skipped(): void

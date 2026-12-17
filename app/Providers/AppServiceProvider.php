@@ -2,7 +2,9 @@
 
 namespace App\Providers;
 
+use App\Domain\Financial\Models\DebitNote;
 use App\Domain\Financial\Models\PaymentAllocation;
+use App\Domain\Financial\Observers\DueDateBaseObserver;
 use App\Domain\Financial\Observers\PaymentAllocationObserver;
 use App\Domain\Financial\Support\OpenItemsSnapshot;
 use App\Domain\Inquiries\Models\ProjectTeamMember;
@@ -15,6 +17,9 @@ use App\Domain\Logistics\Observers\ShipmentItemObserver;
 use App\Domain\Logistics\Observers\ShipmentObserver;
 use App\Domain\Messaging\Models\Conversation;
 use App\Domain\Messaging\Models\Message;
+use App\Domain\Planning\Models\ShipmentPlan;
+use App\Domain\ProformaInvoices\Models\ProformaInvoice;
+use App\Domain\PurchaseOrders\Models\PurchaseOrder;
 use App\Events\ShipmentEtaChangedByForwarder;
 use App\Listeners\HandleForwarderEtaChange;
 use App\Policies\ConversationPolicy;
@@ -48,6 +53,10 @@ class AppServiceProvider extends ServiceProvider
         PaymentAllocation::observe(PaymentAllocationObserver::class);
         Shipment::observe(ShipmentObserver::class);
         ShipmentItem::observe(ShipmentItemObserver::class);
+
+        foreach ([Shipment::class, ProformaInvoice::class, PurchaseOrder::class, DebitNote::class, ShipmentPlan::class] as $model) {
+            $model::observe(DueDateBaseObserver::class);
+        }
 
         // Messaging policies live outside Filament Shield's auto-discovery.
         Gate::policy(Conversation::class, ConversationPolicy::class);

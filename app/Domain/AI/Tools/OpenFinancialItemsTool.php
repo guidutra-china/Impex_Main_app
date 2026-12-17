@@ -6,7 +6,6 @@ namespace App\Domain\AI\Tools;
 
 use App\Domain\AI\Contracts\AssistantTool;
 use App\Domain\AI\Tools\Concerns\FormatsMoney;
-use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Financial\Models\PaymentScheduleItem;
 use App\Domain\Financial\Queries\OpenScheduleItemsQuery;
 use App\Models\User;
@@ -75,10 +74,7 @@ class OpenFinancialItemsTool implements AssistantTool
             $totalsFormatted[$currency] = $this->formatMoney($sum, $currency === '—' ? null : $currency);
         }
 
-        $overdue = $items->filter(
-            fn (PaymentScheduleItem $item) => ($item->status instanceof BackedEnum ? $item->status->value : $item->status)
-                === PaymentScheduleStatus::OVERDUE->value
-        )->count();
+        $overdue = $items->filter(fn (PaymentScheduleItem $item) => $item->isOverdue())->count();
 
         return [
             'tipo' => $tipo,

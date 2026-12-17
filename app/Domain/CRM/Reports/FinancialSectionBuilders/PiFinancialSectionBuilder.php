@@ -105,7 +105,7 @@ final class PiFinancialSectionBuilder implements FinancialSectionBuilder
                     'number' => '',
                     'client_reference' => '',
                     'date' => '',
-                    'due_date' => optional($item->due_date)->format('Y-m-d'),
+                    'due_date' => $item->dueDateLabel('Y-m-d'),
                     'paid_date' => $this->latestPaymentDate($item),
                     'status' => $item->status instanceof \BackedEnum ? $item->status->value : (string) $item->status,
                     'payment_term' => '  ↳ '.$enrichedLabel,

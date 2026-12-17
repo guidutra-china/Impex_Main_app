@@ -6,6 +6,7 @@ use App\Domain\Financial\Enums\PaymentDirection;
 use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Financial\Enums\PaymentStatus;
 use App\Domain\Financial\Models\Payment;
+use App\Domain\Financial\Models\PaymentScheduleItem;
 use App\Domain\Financial\Support\ScheduleSettlementSummary;
 use App\Domain\Infrastructure\Support\Money;
 use App\Domain\PurchaseOrders\Models\PurchaseOrder;
@@ -47,7 +48,7 @@ class PurchaseOrderStats extends Widget
         $paidProgress = $summary->paidProgress();
 
         $overdueAmount = $regularItems
-            ->where('status', PaymentScheduleStatus::OVERDUE)
+            ->filter(fn (PaymentScheduleItem $i) => $i->isOverdue())
             ->sum(fn ($i) => $i->remaining_amount);
 
         $unallocatedTotal = $this->getUnallocatedPaymentsTotal(
@@ -98,11 +99,11 @@ class PurchaseOrderStats extends Widget
             'label' => $item->label,
             'label_clean' => preg_replace('/\s*\x{2014}\s*\[.*\]\s*$/u', '', $item->label ?? ''),
             'shipment_ref' => $item->shipment ? ($item->shipment->bl_number ?: $item->shipment->reference) : null,
-            'status_value' => $item->status->value,
+            'status_value' => $item->displayStatus()->value,
             'status_label' => $item->status->getLabel(),
             'status_color' => $item->status->getColor(),
             'status_icon' => $item->status->getIcon(),
-            'due_date' => $item->due_date?->format('M d, Y'),
+            'due_date' => $item->dueDateLabel('M d, Y'),
             'due_date_sort' => $item->due_date?->format('Y-m-d') ?? '',
             'percentage' => $item->percentage,
             'amount' => Money::format(abs($item->amount)),
@@ -165,7 +166,7 @@ class PurchaseOrderStats extends Widget
             ->first();
 
         if ($nextDue?->due_date) {
-            $parts[] = __('widgets.document_summary.next').': '.$nextDue->due_date->format('M d, Y');
+            $parts[] = __('widgets.document_summary.next').': '.$nextDue->dueDateLabel('M d, Y');
         }
 
         return implode(' | ', $parts) ?: __('widgets.document_summary.outstanding');

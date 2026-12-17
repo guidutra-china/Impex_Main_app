@@ -25,7 +25,7 @@
                 $supplierInvoice = $isPo ? $payable->supplier_invoice_number : null;
             @endphp
             <tr class="border-t border-gray-100 dark:border-gray-700">
-                <td class="p-2">{{ $item->due_date?->format('d/m/Y') ?? '—' }}</td>
+                <td class="p-2">{{ $item->dueDateLabel() ?? '—' }}</td>
                 <td class="p-2">
                     @if ($resourceUrl)
                         <a href="{{ $resourceUrl }}" class="text-primary-600 underline">

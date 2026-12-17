@@ -71,11 +71,10 @@ class FinancialStatsOverview extends Widget
         $overdueItems = PaymentScheduleItem::query()
             ->payableNotCancelled()
             ->where('payable_type', $piMorphClass)
-            ->where('is_credit', false)
-            ->where('status', PaymentScheduleStatus::OVERDUE->value)
-            ->selectRaw('currency_code, SUM(amount) as total')
+            ->overdue()
+            ->get()
             ->groupBy('currency_code')
-            ->pluck('total', 'currency_code');
+            ->map(fn ($items) => $items->sum(fn (PaymentScheduleItem $item) => $item->remaining_amount));
 
         $receivedByCurrency = Payment::inbound()
             ->approved()
@@ -138,11 +137,10 @@ class FinancialStatsOverview extends Widget
         $overdueItems = PaymentScheduleItem::query()
             ->payableNotCancelled()
             ->where('payable_type', $poMorphClass)
-            ->where('is_credit', false)
-            ->where('status', PaymentScheduleStatus::OVERDUE->value)
-            ->selectRaw('currency_code, SUM(amount) as total')
+            ->overdue()
+            ->get()
             ->groupBy('currency_code')
-            ->pluck('total', 'currency_code');
+            ->map(fn ($items) => $items->sum(fn (PaymentScheduleItem $item) => $item->remaining_amount));
 
         $paidByCurrency = Payment::outbound()
             ->approved()
@@ -204,8 +202,7 @@ class FinancialStatsOverview extends Widget
 
         $overdueCount = PaymentScheduleItem::query()
             ->payableNotCancelled()
-            ->where('is_credit', false)
-            ->where('status', PaymentScheduleStatus::OVERDUE->value)
+            ->overdue()
             ->count();
 
         if ($overdueCount > 0) {

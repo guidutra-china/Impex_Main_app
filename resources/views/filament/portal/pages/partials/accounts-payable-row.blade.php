@@ -17,7 +17,7 @@
         'bg-gray-50/60 dark:bg-white/5' => $nested,
     ])
 >
-    <td @class(['p-2', 'pl-8' => $nested])>{{ $item->due_date?->format('d/m/Y') ?? '—' }}</td>
+    <td @class(['p-2', 'pl-8' => $nested])>{{ $item->dueDateLabel() ?? '—' }}</td>
     <td class="p-2">
         @if ($resourceUrl)
             <a href="{{ $resourceUrl }}" class="text-primary-600 underline">

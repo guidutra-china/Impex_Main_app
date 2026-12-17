@@ -3,7 +3,6 @@
 namespace App\Filament\Portal\Widgets;
 
 use App\Domain\Financial\Enums\PaymentDirection;
-use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Financial\Models\DebitNote;
 use App\Domain\Financial\Queries\OpenScheduleItemsQuery;
 use App\Domain\Infrastructure\Support\Money;
@@ -58,14 +57,17 @@ class UpcomingPaymentsWidget extends Widget
             ->get();
 
         // Cada parcela cai em exatamente um card: a soma dos cards é o total em aberto.
-        $overdueItems = $open->filter(fn ($item) => $item->status === PaymentScheduleStatus::OVERDUE
-            || ($item->due_date && $item->due_date->lt($today)))->values();
+        $overdueItems = $open->filter(fn ($item) => $item->isOverdue())->values();
         $rest = $open->reject(fn ($item) => $overdueItems->contains($item));
+
+        // Estimativa que já passou não é atraso nem prazo: vale como sem data.
+        $hasNoDate = fn ($item) => ! $item->due_date || $item->due_date->lt($today);
+        $pendingNoDueDate = $rest->filter($hasNoDate)->values();
+        $rest = $rest->reject($hasNoDate);
 
         $weekItems = $rest->filter(fn ($item) => $item->due_date && $item->due_date->lte($endOfWeek))->values();
         $monthItems = $rest->filter(fn ($item) => $item->due_date && $item->due_date->gt($endOfWeek) && $item->due_date->lte($endOfMonth))->values();
         $laterItems = $rest->filter(fn ($item) => $item->due_date && $item->due_date->gt($endOfMonth))->values();
-        $pendingNoDueDate = $rest->filter(fn ($item) => ! $item->due_date)->values();
 
         $mapItem = function ($item) use ($today) {
             $payable = $item->payable;
@@ -97,10 +99,10 @@ class UpcomingPaymentsWidget extends Widget
                 'remaining' => Money::format($item->remaining_amount, 2),
                 'remaining_raw' => $item->remaining_amount,
                 'currency' => $item->currency_code ?? 'USD',
-                'due_date' => $item->due_date?->format('d/m/Y'),
+                'due_date' => $item->dueDateLabel(),
                 'days_until' => $item->due_date ? (int) $today->diffInDays($item->due_date, absolute: false) : null,
-                'status_label' => $item->status->getLabel(),
-                'status_color' => $item->status->getColor(),
+                'status_label' => $item->displayStatus()->getLabel(),
+                'status_color' => $item->displayStatus()->getColor(),
             ];
         };
 

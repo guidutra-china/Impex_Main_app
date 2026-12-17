@@ -386,7 +386,9 @@ class ShipmentFinancialStatementPdfTemplate extends AbstractPdfTemplate
                     'document' => $item->payable_type === ProformaInvoice::class
                         ? ($references->get($item->payable_id) ?? '—')
                         : '—',
-                    'due_date' => $item->due_date ? $this->formatDate($item->due_date) : '—',
+                    'due_date' => $item->due_date
+                        ? $this->formatDate($item->due_date).($item->due_date_is_estimated ? ' '.__('due_dates.estimated_suffix', [], 'en') : '')
+                        : '—',
                     'condition' => $item->due_condition?->value,
                     'document_amount' => $this->formatMoney($documentAmount, $currencyCode, 2),
                     'raw_document_amount' => $documentAmount,
@@ -402,8 +404,7 @@ class ShipmentFinancialStatementPdfTemplate extends AbstractPdfTemplate
                     'share_percent' => $documentAmount > 0
                         ? (int) round($shipmentAmount / $documentAmount * 100)
                         : 100,
-                    'is_overdue' => $item->due_date?->isPast() === true
-                        && ! $item->status->isResolved(),
+                    'is_overdue' => $item->isOverdue(),
                 ];
             })
             ->filter()

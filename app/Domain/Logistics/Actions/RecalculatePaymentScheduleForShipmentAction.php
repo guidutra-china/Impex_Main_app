@@ -4,6 +4,8 @@ namespace App\Domain\Logistics\Actions;
 
 use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Financial\Models\PaymentScheduleItem;
+use App\Domain\Financial\Support\DueDateLocks;
+use App\Domain\Financial\Support\DueDateResolver;
 use App\Domain\Logistics\Models\Shipment;
 use App\Domain\Logistics\Models\ShipmentItem;
 use App\Domain\Planning\Models\ShipmentPlan;
@@ -28,10 +30,10 @@ class RecalculatePaymentScheduleForShipmentAction
             'items.purchaseOrderItem.purchaseOrder.paymentTerm.stages',
         ]);
 
-        DB::transaction(function () use ($shipment) {
+        DueDateLocks::preserve(fn () => DB::transaction(function () use ($shipment) {
             $this->recalculateForProformaInvoices($shipment);
             $this->recalculateForPurchaseOrders($shipment);
-        });
+        }));
     }
 
     protected function recalculateForProformaInvoices(Shipment $shipment): void
@@ -376,25 +378,11 @@ class RecalculatePaymentScheduleForShipmentAction
 
     protected function calculateDueDate(Shipment $shipment, $stage): ?\Carbon\Carbon
     {
-        $baseDate = match ($stage->calculation_base) {
-            CalculationBase::BEFORE_SHIPMENT,
-            CalculationBase::SHIPMENT_DATE,
-            CalculationBase::BL_DATE => $shipment->etd,
-            CalculationBase::DELIVERY_DATE => $shipment->eta,
-            default => null,
-        };
-
-        if (! $baseDate) {
-            return null;
-        }
-
-        if ($stage->calculation_base === CalculationBase::BEFORE_SHIPMENT) {
-            return $baseDate->copy()->subDays(max($stage->days, 2));
-        }
-
-        return $stage->days != 0
-            ? $baseDate->copy()->addDays($stage->days)
-            : $baseDate->copy();
+        return DueDateResolver::fromShipmentDates(
+            $shipment,
+            $stage->calculation_base,
+            (int) $stage->days,
+        )?->toMutable();
     }
 
     protected function generateLabel($stage, string $docReference, ?string $shipmentReference): string

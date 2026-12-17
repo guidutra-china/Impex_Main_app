@@ -2,9 +2,12 @@
 
 namespace App\Domain\Financial\Models;
 
+use App\Domain\Financial\Actions\SyncDueDatesAction;
 use App\Domain\Financial\Enums\PaymentDirection;
 use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Financial\Enums\PaymentStatus;
+use App\Domain\Financial\Support\DueDate;
+use App\Domain\Financial\Support\DueDateResolver;
 use App\Domain\Logistics\Models\Shipment;
 use App\Domain\Planning\Models\ShipmentPlan;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
@@ -49,6 +52,9 @@ class PaymentScheduleItem extends Model
         'currency_code',
         'due_condition',
         'due_date',
+        'due_date_is_estimated',
+        'due_date_locked_at',
+        'due_date_locked_by',
         'status',
         'is_blocking',
         'is_credit',
@@ -70,6 +76,8 @@ class PaymentScheduleItem extends Model
             'amount' => 'integer',
             'due_condition' => CalculationBase::class,
             'due_date' => 'date',
+            'due_date_is_estimated' => 'boolean',
+            'due_date_locked_at' => 'datetime',
             'status' => PaymentScheduleStatus::class,
             'is_blocking' => 'boolean',
             'is_credit' => 'boolean',
@@ -79,8 +87,25 @@ class PaymentScheduleItem extends Model
         ];
     }
 
+    /** A origem da data (confirmada/estimada) já veio do DueDateResolver. */
+    private bool $dueDateOriginResolved = false;
+
     protected static function booted(): void
     {
+        static::saving(function (self $item): void {
+            $item->guardDueDate();
+        });
+
+        // Custos da PI/PO vencem junto com a última etapa do documento.
+        static::saved(function (self $item): void {
+            if ($item->source_type === null
+                && ! $item->is_credit
+                && $item->payable_type !== Shipment::class
+                && ($item->wasRecentlyCreated || $item->wasChanged('due_date'))) {
+                app(SyncDueDatesAction::class)->costsOf($item->payable_type, (int) $item->payable_id);
+            }
+        });
+
         // Mudar o valor de uma parcela que já recebeu pagamento muda o que
         // falta nela, então o status guardado precisa ser revisto. Vários
         // caminhos redimensionam parcelas "sobreviventes" (regeneração do
@@ -101,7 +126,143 @@ class PaymentScheduleItem extends Model
         });
     }
 
+    // --- Due date ---
+
+    /**
+     * Nenhuma parcela em aberto é gravada sem vencimento, e uma data travada à
+     * mão só muda junto com a própria trava — vale para todo caminho que grava
+     * parcela (geração, regeneração, custos, Debit Notes, comandos).
+     */
+    private function guardDueDate(): void
+    {
+        if ($this->exists
+            && $this->getOriginal('due_date_locked_at') !== null
+            && ! $this->isDirty('due_date_locked_at')) {
+            $this->due_date = $this->getOriginal('due_date');
+            $this->due_date_is_estimated = false;
+
+            return;
+        }
+
+        if ($this->due_date === null) {
+            $this->due_date_is_estimated = false;
+
+            if ($this->is_credit || $this->status?->isResolved()) {
+                return;
+            }
+
+            $due = app(DueDateResolver::class)->resolve($this);
+
+            if ($due !== null) {
+                $this->due_date = $due->date->toDateString();
+                $this->due_date_is_estimated = $due->estimated;
+            }
+
+            return;
+        }
+
+        // Saldo que virou parcela de embarque: passa a valer a data do embarque.
+        if ($this->exists
+            && $this->isDirty('shipment_id')
+            && ! $this->isDirty('due_date_locked_at')
+            && ! $this->is_credit
+            && ! $this->status?->isResolved()) {
+            $this->unsetRelation('shipment');
+            $due = app(DueDateResolver::class)->resolve($this);
+
+            if ($due !== null) {
+                $this->due_date = $due->date->toDateString();
+                $this->due_date_is_estimated = $due->estimated;
+            }
+
+            return;
+        }
+
+        if ($this->isDirty('due_date')
+            && ! $this->isDirty('due_date_is_estimated')
+            && ! $this->dueDateOriginResolved) {
+            $this->due_date_is_estimated = false;
+        }
+    }
+
+    /** Grava a data calculada, se for diferente da atual. */
+    public function applyDueDate(DueDate $due): void
+    {
+        if ($this->due_date?->toDateString() === $due->date->toDateString()
+            && $this->due_date_is_estimated === $due->estimated) {
+            return;
+        }
+
+        $this->dueDateOriginResolved = true;
+
+        try {
+            $this->update([
+                'due_date' => $due->date->toDateString(),
+                'due_date_is_estimated' => $due->estimated,
+            ]);
+        } finally {
+            $this->dueDateOriginResolved = false;
+        }
+    }
+
+    public function isDueDateLocked(): bool
+    {
+        return $this->due_date_locked_at !== null;
+    }
+
+    /** manual | estimated | confirmed; null sem data. */
+    public function getDueDateOriginAttribute(): ?string
+    {
+        return match (true) {
+            $this->due_date === null => null,
+            $this->isDueDateLocked() => 'manual',
+            (bool) $this->due_date_is_estimated => 'estimated',
+            default => 'confirmed',
+        };
+    }
+
+    public function dueDateOriginLabel(): ?string
+    {
+        return $this->due_date_origin === null ? null : __('due_dates.origin.'.$this->due_date_origin);
+    }
+
+    /** Data para exibir, marcada quando é só uma estimativa. */
+    public function dueDateLabel(string $format = 'd/m/Y', ?string $locale = null): ?string
+    {
+        if ($this->due_date === null) {
+            return null;
+        }
+
+        return $this->due_date->format($format)
+            .($this->due_date_is_estimated ? ' '.__('due_dates.estimated_suffix', [], $locale) : '');
+    }
+
+    /** Status para exibir: o gravado nunca vira "vencido", quem diz é a data. */
+    public function displayStatus(): PaymentScheduleStatus
+    {
+        return $this->isOverdue() ? PaymentScheduleStatus::OVERDUE : $this->status;
+    }
+
     // --- Scopes ---
+
+    /**
+     * Em aberto e com a data vencida. O status OVERDUE gravado é legado (nada
+     * o escreve): quem manda é a data. Estimativa nunca conta como atraso.
+     */
+    public function scopeOverdue(\Illuminate\Database\Eloquent\Builder $query): \Illuminate\Database\Eloquent\Builder
+    {
+        return $query
+            ->where('is_credit', false)
+            ->whereNotIn('status', [
+                PaymentScheduleStatus::PAID->value,
+                PaymentScheduleStatus::WAIVED->value,
+            ])
+            ->where(fn ($q) => $q
+                ->where('status', PaymentScheduleStatus::OVERDUE->value)
+                ->orWhere(fn ($q2) => $q2
+                    ->whereDate('due_date', '<', CarbonImmutable::now()->startOfDay())
+                    ->where('due_date_is_estimated', false)));
+    }
 
     /**
      * Exclui parcelas cujo documento pai (PI, PO, Shipment, Debit Note...) foi
@@ -519,13 +680,23 @@ class PaymentScheduleItem extends Model
 
     /**
      * Whether this item's due date has passed relative to the given day
-     * (typically today at start of day). Items without a due date are
-     * never considered overdue.
+     * (typically today at start of day). Items without a due date, or whose
+     * date is only an estimate, are never considered overdue.
      */
     public function isOverdueAsOf(CarbonImmutable $day): bool
     {
         return $this->due_date !== null
+            && ! $this->due_date_is_estimated
             && $this->due_date->startOfDay()->lt($day);
+    }
+
+    /** Mesma regra do scopeOverdue(), para parcela já carregada. */
+    public function isOverdue(): bool
+    {
+        return ! $this->is_credit
+            && ! $this->isResolved()
+            && ($this->status === PaymentScheduleStatus::OVERDUE
+                || $this->isOverdueAsOf(CarbonImmutable::now()->startOfDay()));
     }
 
     /**
