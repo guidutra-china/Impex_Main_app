@@ -7,6 +7,9 @@ use App\Domain\Financial\Enums\BillableTo;
 use App\Domain\Financial\Enums\PaymentScheduleStatus;
 use App\Domain\Financial\Models\AdditionalCost;
 use App\Domain\Financial\Models\PaymentScheduleItem;
+use App\Domain\Financial\Queries\OpenScheduleItemsQuery;
+use App\Domain\Logistics\Enums\ShipmentStatus;
+use App\Domain\Logistics\Models\Shipment;
 use App\Domain\ProformaInvoices\Models\ProformaInvoice;
 use App\Domain\PurchaseOrders\Models\PurchaseOrder;
 use App\Filament\Pages\AccountsPayableOpenItems;
@@ -177,6 +180,137 @@ class AccountsPayableOpenItemsTest extends TestCase
         Livewire::test(AccountsPayableOpenItems::class)
             ->filterTable('counterparty', $supplier->id)
             ->assertCanSeeTableRecords([$costItem]);
+    }
+
+    /**
+     * Um embarque com as duas pernas a pagar no MESMO custo: o frete é devido
+     * ao forwarder e os documentos ao fornecedor. O frete não aparecia em
+     * Contas a Pagar (só em aberto no embarque).
+     *
+     * @return array{forwarder: Company, supplier: Company, client: Company, receivable: PaymentScheduleItem, freight: PaymentScheduleItem, documents: PaymentScheduleItem}
+     */
+    private function shipmentWithBothPayableLegs(): array
+    {
+        $client = Company::factory()->create(['name' => 'Importadora Cliente']);
+        $forwarder = Company::factory()->create(['name' => 'Laowai Shipping']);
+        $forwarder->companyRoles()->create(['role' => 'forwarder']);
+        $supplier = Company::factory()->create(['name' => 'Acme Documents']);
+        $supplier->companyRoles()->create(['role' => 'supplier']);
+
+        $shipment = Shipment::create([
+            'reference' => 'SH-2026-09201',
+            'company_id' => $client->id,
+            'currency_code' => 'USD',
+            'status' => ShipmentStatus::IN_TRANSIT,
+            'transport_mode' => 'sea',
+        ]);
+
+        $cost = $shipment->additionalCosts()->create([
+            'cost_type' => 'freight',
+            'description' => 'Ocean freight',
+            'amount' => 40_000_000,
+            'currency_code' => 'USD',
+            'amount_in_document_currency' => 40_000_000,
+            'billable_to' => BillableTo::CLIENT->value,
+            'forwarder_company_id' => $forwarder->id,
+            'forwarder_amount' => 33_000_000,
+            'forwarder_currency_code' => 'USD',
+            'supplier_company_id' => $supplier->id,
+            'supplier_payable_amount' => 2_000_000,
+            'status' => 'pending',
+        ]);
+
+        $leg = fn (string $label, int $amount, ?string $tag) => PaymentScheduleItem::create([
+            'payable_type' => Shipment::class,
+            'payable_id' => $shipment->id,
+            'label' => $label,
+            'percentage' => 0,
+            'amount' => $amount,
+            'currency_code' => 'USD',
+            'status' => PaymentScheduleStatus::DUE,
+            'is_credit' => false,
+            'source_type' => AdditionalCost::class,
+            'source_id' => $cost->id,
+            'notes' => $tag,
+        ]);
+
+        return [
+            'client' => $client,
+            'forwarder' => $forwarder,
+            'supplier' => $supplier,
+            'receivable' => $leg('Freight: Ocean freight', 40_000_000, null),
+            'freight' => $leg('Freight payable', 33_000_000, PaymentScheduleItem::FORWARDER_PAYABLE_TAG),
+            'documents' => $leg('Other payable', 2_000_000, PaymentScheduleItem::SUPPLIER_PAYABLE_TAG),
+        ];
+    }
+
+    public function test_forwarder_freight_is_listed_under_the_forwarder(): void
+    {
+        $this->adminActing();
+        $s = $this->shipmentWithBothPayableLegs();
+
+        Livewire::test(AccountsPayableOpenItems::class)
+            ->assertCanSeeTableRecords([$s['freight'], $s['documents']])
+            ->assertCanNotSeeTableRecords([$s['receivable']])
+            ->assertTableColumnStateSet('counterparty', 'Laowai Shipping', $s['freight'])
+            ->assertTableColumnStateSet('counterparty', 'Acme Documents', $s['documents']);
+
+        // A perna do forwarder é só a pagar: não vira recebível do cliente.
+        $receivables = OpenScheduleItemsQuery::receivables()->pluck('id');
+        $this->assertSame([$s['receivable']->id], $receivables->all());
+    }
+
+    public function test_filter_separates_the_forwarder_leg_from_the_supplier_leg(): void
+    {
+        $this->adminActing();
+        $s = $this->shipmentWithBothPayableLegs();
+
+        Livewire::test(AccountsPayableOpenItems::class)
+            ->filterTable('counterparty', $s['forwarder']->id)
+            ->assertCanSeeTableRecords([$s['freight']])
+            ->assertCanNotSeeTableRecords([$s['documents']])
+            ->filterTable('counterparty', $s['supplier']->id)
+            ->assertCanSeeTableRecords([$s['documents']])
+            ->assertCanNotSeeTableRecords([$s['freight']]);
+
+        Livewire::test(AccountsPayableTotalsWidget::class, [
+            'tableFilters' => ['counterparty' => ['value' => $s['forwarder']->id]],
+        ])->assertSee('USD 3,300.00');
+    }
+
+    public function test_search_matches_who_is_paid_not_the_shipment_client(): void
+    {
+        $this->adminActing();
+        $s = $this->shipmentWithBothPayableLegs();
+
+        Livewire::test(AccountsPayableOpenItems::class)
+            ->searchTable('Laowai')
+            ->assertCanSeeTableRecords([$s['freight']])
+            ->assertCanNotSeeTableRecords([$s['documents']])
+            ->searchTable('Importadora')
+            ->assertCanNotSeeTableRecords([$s['freight'], $s['documents']]);
+    }
+
+    public function test_register_payment_for_freight_goes_to_the_forwarder(): void
+    {
+        $this->adminActing();
+        $s = $this->shipmentWithBothPayableLegs();
+        $params = [
+            'company_id' => $s['forwarder']->id,
+            'schedule_item_ids' => (string) $s['freight']->id,
+        ];
+
+        Livewire::test(AccountsPayableOpenItems::class)
+            ->callTableBulkAction('registrarPagamento', [$s['freight']])
+            ->assertRedirect(CreateAccountsPayable::getUrl($params));
+
+        Livewire::withQueryParams($params)
+            ->test(CreateAccountsPayable::class)
+            ->assertOk()
+            ->assertFormSet([
+                'company_id' => $s['forwarder']->id,
+                'amount' => '3300.00',
+            ]);
     }
 
     public function test_the_totals_widget_follows_the_table_filters(): void

@@ -54,7 +54,7 @@ final class OpenItemsSnapshot
             ->with([
                 // counterpartyName() reads payable->company (PI/Shipment/DN)
                 // or payable->supplierCompany (PO), and source->supplierCompany
-                // for OUTBOUND additional costs — eager load all of it.
+                // / forwarderCompany for OUTBOUND additional costs — eager load all of it.
                 'payable' => fn (MorphTo $morphTo) => $morphTo->morphWith([
                     ProformaInvoice::class => ['company'],
                     PurchaseOrder::class => ['supplierCompany'],
@@ -62,7 +62,7 @@ final class OpenItemsSnapshot
                     DebitNote::class => ['company'],
                 ]),
                 'source' => fn (MorphTo $morphTo) => $morphTo->morphWith([
-                    AdditionalCost::class => ['supplierCompany'],
+                    AdditionalCost::class => ['supplierCompany', 'forwarderCompany'],
                 ]),
             ])
             ->get();
